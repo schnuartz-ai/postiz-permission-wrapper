@@ -7,6 +7,7 @@ const https        = require('https');
 const path         = require('path');
 const db           = require('./db');
 const { applyPolicy }    = require('./policy');
+const { assertNewPosts, authorizePostMutation, authorizeMoves } = require('./mutation-policy');
 const adminRoutes        = require('./admin-routes');
 const { mountMcpRoutes } = require('./mcp-server');
 const oauthRoutes       = require('./oauth-routes');
@@ -166,6 +167,7 @@ async function bootstrap() {
       return res.status(503).json({ error: 'Postiz API key not configured. Set it in the admin UI.' });
 
     try {
+      try { assertNewPosts(req.body); } catch (error) { return res.status(403).json({ error: error.message }); }
       const result = applyPolicy(req.body, req.path, req.apiKeyId);
       if (result.blocked) {
         return res.status(403).json({
@@ -187,6 +189,27 @@ async function bootstrap() {
       return res.status(503).json({ error: 'Postiz API key not configured. Set it in the admin UI.' });
 
     try {
+      // Do not let the generic REST proxy bypass the MCP mutation checks.
+      // Only explicitly understood writes may use the organization-wide key.
+      const proxy = (method, url, body) => proxyToPostiz(method, API_PREFIX + url, body, postizKey);
+      const policyFor = id => db.getKeyChannelPolicy(req.apiKeyId, id);
+      if (!['GET', 'HEAD'].includes(req.method)) {
+        try {
+          if (req.method === 'POST' && req.path === '/public/v1/posts/reschedule') {
+            await authorizeMoves(proxy, policyFor, req.body?.moves);
+          } else {
+            const match = req.path.match(/^\/public\/v1\/posts\/([^/]+)(?:\/(settings|engagements|status|release-id))?$/);
+            if (match && ((req.method === 'DELETE' && !match[2]) || (req.method === 'PUT' && match[2]))) {
+              await authorizePostMutation(proxy, policyFor, decodeURIComponent(match[1]), {
+                settings: match[2] === 'settings' ? req.body?.settings : undefined,
+                engagements: match[2] === 'engagements' ? req.body : undefined,
+              });
+            } else if (!(req.method === 'POST' && ['/public/v1/upload-from-url', '/public/v1/generate-video', '/public/v1/video/function', '/public/v1/clipping'].includes(req.path))) {
+              return res.status(403).json({ error: 'Mutation not explicitly authorized by wrapper' });
+            }
+          }
+        } catch (error) { return res.status(403).json({ error: error.message }); }
+      }
       const upstream = await proxyToPostiz(req.method, API_PREFIX + req.url, req.body, postizKey);
       res.status(upstream.status).json(upstream.body);
     } catch (err) {

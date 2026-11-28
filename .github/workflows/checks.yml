@@ -1,0 +1,16 @@
+name: Wrapper checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check server.js && node --check mcp-server.js && node --check policy.js && node --check mutation-policy.js
+      - run: npm test
