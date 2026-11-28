@@ -239,7 +239,7 @@ function formatScheduleResponse(postizBody, scheduledAt, integrationMap) {
 // ---------------------------------------------------------------------------
 
 const { authorizePostMutation, authorizeMoves } = require('./mutation-policy');
-const delayMinutes = z.number().int().refine(n => n >= 0 || n === -30 || n === -60);
+const delayMinutes = z.number().int().refine(n => (n >= 0 && Number.isSafeInteger(n * 60000)) || n === -30 || n === -60);
 const target = z.object({ id: z.string().min(1) }).strict();
 const textTarget = target.extend({ text: z.string().trim().min(1) });
 const engagementsSchema = z.object({
@@ -299,6 +299,12 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
 
     const policyFor = id => db.getKeyChannelPolicy(keyId, id);
     const authorize = (id, patch) => authorizePostMutation(proxy, policyFor, id, patch);
+    async function requireEngagementApi() {
+      const result = await proxy('GET', '/public/v1/settings/default-delay', {});
+      if (result.status < 200 || result.status >= 300 || !Number.isInteger(result.body?.defaultDelay)) {
+        throw new Error('Postiz backend does not support the new engagement/delay API. Upgrade it before using this tool.');
+      }
+    }
 
     // ── list_integrations ──────────────────────────────────────────────────
     server.tool(
@@ -376,6 +382,9 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           return toolError(new Error('Each channel_settings entry must identify a distinct requested channel'));
         }
         const byChannel = new Map(channel_settings.map(entry => [entry.integration_id, entry]));
+        if (channel_settings.some(entry => entry.engagements !== undefined)) {
+          try { await requireEngagementApi(); } catch (error) { return toolError(error); }
+        }
 
         // The public integrations endpoint returns the provider as `identifier`.
         // Resolve every requested account before uploading media or creating posts.
@@ -511,6 +520,8 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           .describe('Optionale Tags.'),
       },
       async ({ integration_id, type = 'now', date, posts, short_link = false, tags = [], settings, engagements }) => {
+
+        try { await requireEngagementApi(); } catch (error) { return toolError(error); }
 
         // Resolve all media for all thread posts
         const value = [];
