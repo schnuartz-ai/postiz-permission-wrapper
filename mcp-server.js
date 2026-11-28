@@ -238,6 +238,25 @@ function formatScheduleResponse(postizBody, scheduledAt, integrationMap) {
 
 // ---------------------------------------------------------------------------
 
+const { authorizePostMutation, authorizeMoves } = require('./mutation-policy');
+const delayMinutes = z.number().int().refine(n => n >= 0 || n === -30 || n === -60);
+const target = z.object({ id: z.string().min(1) }).strict();
+const textTarget = target.extend({ text: z.string().trim().min(1) });
+const engagementsSchema = z.object({
+  repost: z.discriminatedUnion('mode', [
+    z.object({ mode: z.literal('off') }).strict(),
+    z.object({ mode: z.literal('repost'), targets: z.array(target).min(1).max(100), delayMinutes: delayMinutes.optional() }).strict(),
+    z.object({ mode: z.literal('quote'), targets: z.array(textTarget).min(1).max(100), delayMinutes: delayMinutes.optional() }).strict(),
+  ]).optional(),
+  comments: z.object({ targets: z.array(textTarget).max(100), delayMinutes: delayMinutes.optional() }).strict().optional(),
+}).strict();
+const providerSettings = z.record(z.string(), z.unknown());
+const toolResult = (response) => ({
+  ...(response.status >= 200 && response.status < 300 ? {} : { isError: true }),
+  content: [{ type: 'text', text: JSON.stringify(response.body, null, 2) }],
+});
+const toolError = (error) => ({ isError: true, content: [{ type: 'text', text: JSON.stringify({ error: error.message || 'Operation failed' }) }] });
+
 function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db, apiPrefix }) {
 
   app.use('/uploads', require('express').static(UPLOAD_DIR, { maxAge: '7d' }));
@@ -277,6 +296,9 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
       }
       return null;
     }
+
+    const policyFor = id => db.getKeyChannelPolicy(keyId, id);
+    const authorize = (id, patch) => authorizePostMutation(proxy, policyFor, id, patch);
 
     // ── list_integrations ──────────────────────────────────────────────────
     server.tool(
@@ -326,6 +348,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           .describe('Konto-IDs aus list_integrations. Pro ID wird ein Post erstellt.'),
         content: z.string()
           .describe('Posttext.'),
+        channel_settings: z.array(z.object({ integration_id: z.string(), settings: providerSettings.optional(), engagements: engagementsSchema.optional() }).strict()).optional().describe('Pro ausgewähltem Kanal: Provider-Settings und X/Nostr-Engagements. target.id ist die Postiz-Kanal-ID. Delay in Minuten, -30/-60 für Random; weglassen für Workspace-Default.'),
         type: z.enum(['now', 'schedule', 'draft']).default('now')
           .describe('"now" = sofort, "schedule" = geplant (date erforderlich), "draft" = Entwurf.'),
         post_type: z.enum(['post', 'story']).default('post')
@@ -346,7 +369,13 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
         tags: z.array(z.string()).default([]).optional()
           .describe('Optionale Tags.'),
       },
-      async ({ integration_ids, content, type = 'now', post_type = 'post', date, media_paths, image_urls, short_link = false, tags = [] }) => {
+      async ({ integration_ids, content, type = 'now', post_type = 'post', date, media_paths, image_urls, short_link = false, tags = [], channel_settings = [] }) => {
+        if (new Set(integration_ids).size !== integration_ids.length ||
+            new Set(channel_settings.map(entry => entry.integration_id)).size !== channel_settings.length ||
+            channel_settings.some(entry => !integration_ids.includes(entry.integration_id))) {
+          return toolError(new Error('Each channel_settings entry must identify a distinct requested channel'));
+        }
+        const byChannel = new Map(channel_settings.map(entry => [entry.integration_id, entry]));
 
         // The public integrations endpoint returns the provider as `identifier`.
         // Resolve every requested account before uploading media or creating posts.
@@ -407,7 +436,8 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
             const settings = provider === 'instagram' || provider === 'instagram-standalone'
               ? { __type: provider, post_type }
               : { who_can_reply_post: 'everyone' };
-            return { integration: { id }, value, settings };
+            const entry = byChannel.get(id);
+            return { integration: { id }, value, settings: { ...settings, ...entry?.settings }, ...(entry?.engagements === undefined ? {} : { engagements: entry.engagements }) };
           }),
         };
 
@@ -441,6 +471,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           integMap[id] = { media_count: allUrls.length };
         });
         const result = formatScheduleResponse(r.body, effectiveDate, integMap);
+        result.effective_type = policyResult.body.type;
         if (mediaErrors.length > 0) result.media_warnings = mediaErrors;
 
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
@@ -451,20 +482,23 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
     server.tool(
       'create_thread',
       [
-        'Erstellt einen X/Twitter-Thread: mehrere Tweets in Folge, jeder mit eigenem Text und eigenen Bildern.',
-        'Für Nostr, LinkedIn, etc. stattdessen create_post verwenden (unterstützt mehrere Bilder in einem Post).',
+        'Erstellt einen Thread oder einen Post mit Folgekommentaren auf einem Kanal, sofern der Provider dies unterstützt.',
+        'Einträge nach dem ersten nutzen den Workspace-Default-Delay, falls kein eigener delay_minutes angegeben wird.',
         'Medien pro Tweet via media_paths (base64, https-URL, Serverpfad) ODER image_urls (bereits gehostete URLs vom upload_media-Tool — kein Re-Hosting).',
       ].join(' '),
       {
         integration_id: z.string()
-          .describe('ID des X/Twitter-Kontos aus list_integrations.'),
+          .describe('Kanal-ID aus list_integrations.'),
+        settings: providerSettings.optional().describe('Provider-Settings aus get_integration_schema.'),
+        engagements: engagementsSchema.optional().describe('X/Nostr Reposts, Quotes und Kommentare anderer Accounts; Delay in Minuten, -30/-60 für Random.'),
         type: z.enum(['now', 'schedule', 'draft']).default('now')
           .describe('"now" = sofort, "schedule" = geplant, "draft" = Entwurf.'),
         date: z.string().optional()
           .describe('ISO-8601 Datum für den Thread. Nur bei type="schedule".'),
         posts: z.array(z.object({
           content: z.string()
-            .describe('Text dieses Tweets.'),
+            .describe('Text dieses Tweets oder Kommentars.'),
+          delay_minutes: delayMinutes.optional().describe('Delay vor diesem Eintrag; -30/-60 für Random. Root ignoriert, sonst Workspace-Default wenn nicht gesetzt.'),
           media_paths: z.array(z.string()).optional()
             .describe('Medien für diesen Tweet (base64, https-URL oder Serverpfad). Max. 4 Bilder pro Tweet.'),
           image_urls: z.array(z.string()).optional()
@@ -476,7 +510,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
         tags: z.array(z.string()).default([]).optional()
           .describe('Optionale Tags.'),
       },
-      async ({ integration_id, type = 'now', date, posts, short_link = false, tags = [] }) => {
+      async ({ integration_id, type = 'now', date, posts, short_link = false, tags = [], settings, engagements }) => {
 
         // Resolve all media for all thread posts
         const value = [];
@@ -493,7 +527,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
               allMediaErrors.push('[' + src.slice(0, 60) + ']: ' + e.message);
             }
           }
-          value.push({ content: post.content, image });
+          value.push({ content: post.content, image, ...(post.delay_minutes === undefined ? {} : { delay: post.delay_minutes }) });
         }
 
         const effectiveDate = date || new Date().toISOString();
@@ -503,10 +537,12 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           date: effectiveDate,
           shortLink: short_link,
           tags,
+          useDefaultDelay: true,
           posts: [{
             integration: { id: integration_id },
             value,
-            settings: { who_can_reply_post: 'everyone' },
+            settings: { who_can_reply_post: 'everyone', ...settings },
+            ...(engagements === undefined ? {} : { engagements }),
           }],
         };
 
@@ -538,6 +574,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
         const firstPost = created[0] || {};
         const result = {
           success: true,
+          effective_type: policyResult.body.type,
           thread: {
             integration_id,
             tweet_count: posts.length,
@@ -592,16 +629,56 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
       }
     );
 
+    server.tool('get_default_delay', 'Liest die globale Workspace-Verzögerung in Minuten; -30/-60 sind Random-Modi.', {},
+      async () => toolResult(await proxy('GET', '/public/v1/settings/default-delay', {})));
+    server.tool('get_integration_schema', 'Liest Provider-Regeln und unterstützte Einstellungen für einen Kanal.',
+      { integration_id: z.string() },
+      async ({ integration_id }) => toolResult(await proxy('GET', '/public/v1/integration-settings/' + encodeURIComponent(integration_id), {})));
+
+    server.tool('reschedule_posts', 'Verschiebt 1–100 bestehende, noch nicht veröffentlichte Posts. Keine Kopien. expected_publish_date ist der aktuelle Zeitstempel aus list_posts. Bei Gruppen denselben Zeitversatz anwenden. Bei uncertain zuerst Kalender neu laden.',
+      { moves: z.array(z.object({ post_id: z.string(), expected_publish_date: z.string(), date: z.string() }).strict()).min(1).max(100) },
+      async ({ moves }) => {
+        const mapped = moves.map(m => ({ id: m.post_id, expectedPublishDate: m.expected_publish_date, date: m.date }));
+        try {
+          await authorizeMoves(proxy, policyFor, mapped);
+          const response = await proxy('POST', '/public/v1/posts/reschedule', { moves: mapped });
+          const result = toolResult(response);
+          if (response.body?.uncertain) result.isError = true;
+          return result;
+        } catch (error) { return toolError(error); }
+      });
+
+    server.tool('update_engagements', 'Ändert Reposts, Quoted Reposts und Kommentare anderer Accounts eines noch nicht veröffentlichten Posts. Fehlende Bereiche bleiben erhalten; mode off bzw. leere Kommentarziele deaktivieren. Auto-Policy für alle beteiligten Kanäle erforderlich.',
+      { post_id: z.string(), engagements: engagementsSchema },
+      async ({ post_id, engagements }) => {
+        try {
+          await authorize(post_id, { engagements });
+          return toolResult(await proxy('PUT', '/public/v1/posts/' + encodeURIComponent(post_id) + '/engagements', engagements));
+        } catch (error) { return toolError(error); }
+      });
+
+    server.tool('update_post_settings', 'Ändert Provider-Settings eines noch nicht veröffentlichten Posts ohne Änderung von Text oder Datum. Auto-Policy für alle beteiligten Kanäle erforderlich.',
+      { post_id: z.string(), settings: providerSettings },
+      async ({ post_id, settings }) => {
+        try {
+          await authorize(post_id, { settings });
+          return toolResult(await proxy('PUT', '/public/v1/posts/' + encodeURIComponent(post_id) + '/settings', { settings }));
+        } catch (error) { return toolError(error); }
+      });
+
     // ── get_post ─────────────────────────────────────────────────────────────
     server.tool(
       'get_post',
       'Ruft Details zu einem einzelnen Post ab.',
       { post_id: z.string() },
       async ({ post_id }) => {
-        const post = await findPostById(post_id);
-        if (!post) {
-          return { content: [{ type: 'text', text: JSON.stringify({ error: 'Post nicht gefunden', post_id }, null, 2) }] };
+        const details = await proxy('GET', '/public/v1/posts/' + encodeURIComponent(post_id), {});
+        if (details.status >= 200 && details.status < 300 && details.body?.posts?.[0]) {
+          return toolResult({ status: details.status, body: { ...details.body.posts[0], settings: details.body.settings, posts: details.body.posts } });
         }
+        if (details.status !== 404) return toolResult(details);
+        const post = await findPostById(post_id);
+        if (!post) return toolError(new Error('Post nicht gefunden'));
         return { content: [{ type: 'text', text: JSON.stringify(post, null, 2) }] };
       }
     );
@@ -612,12 +689,10 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
       'Löscht einen geplanten Post.',
       { post_id: z.string() },
       async ({ post_id }) => {
-        const post = await findPostById(post_id);
-        if (!post) {
-          return { content: [{ type: 'text', text: JSON.stringify({ error: 'Post nicht gefunden, kann nicht gelöscht werden', post_id }, null, 2) }] };
-        }
-        const r = await proxy('DELETE', `/public/v1/posts/group/${encodeURIComponent(post.group)}`, {});
-        return { content: [{ type: 'text', text: JSON.stringify(r.body, null, 2) }] };
+        try {
+          await authorize(post_id);
+          return toolResult(await proxy('DELETE', '/public/v1/posts/' + encodeURIComponent(post_id), {}));
+        } catch (error) { return toolError(error); }
       }
     );
 
