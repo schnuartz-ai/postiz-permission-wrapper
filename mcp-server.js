@@ -8,6 +8,7 @@ const fs                                = require('fs');
 const http                              = require('http');
 const https                             = require('https');
 const crypto                            = require('crypto');
+const { listTags, resolveTags } = require('./post-tags');
 
 const UPLOAD_DIR    = path.join(__dirname, 'public', 'uploads');
 const PUBLIC_BASE   = 'https://postiz.clavastack.com/wrapper/uploads';
@@ -340,6 +341,19 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
       }
     );
 
+    server.tool(
+      'list_tags',
+      'Listet alle vorhandenen, aktiven Tags des Postiz-Workspaces mit ID, Name und Farbe. Verwende die ID oder den exakten Namen in create_post oder create_thread. Legt keine neuen Tags an.',
+      {},
+      async () => {
+        try {
+          return { content: [{ type: 'text', text: JSON.stringify({ tags: await listTags(proxy) }, null, 2) }] };
+        } catch (error) {
+          return toolError(error);
+        }
+      }
+    );
+
     // ── create_post ─────────────────────────────────────────────────────────
     server.tool(
       'create_post',
@@ -373,7 +387,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
         short_link: z.boolean().default(false).optional()
           .describe('URLs im Post als Kurzlink.'),
         tags: z.array(z.string()).default([]).optional()
-          .describe('Optionale Tags.'),
+          .describe('Vorhandene Workspace-Tags als IDs oder exakte Namen aus list_tags. Mehrere erlaubt. Unbekannte Tags werden abgelehnt.'),
       },
       async ({ integration_ids, content, type = 'now', post_type = 'post', date, media_paths, image_urls, short_link = false, tags = [], channel_settings = [] }) => {
         if (new Set(integration_ids).size !== integration_ids.length ||
@@ -414,6 +428,10 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           }) }] };
         }
 
+        let selectedTags;
+        try { selectedTags = await resolveTags(proxy, tags); }
+        catch (error) { return toolError(error); }
+
         // Resolve media_paths → Postiz media objects {id, url}
         let resolvedMedia = [];
         let mediaErrors   = [];
@@ -439,7 +457,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           type,
           date: effectiveDate,
           shortLink: short_link,
-          tags,
+          tags: selectedTags,
           posts: integration_ids.map(id => {
             const provider = providers.get(id);
             const settings = provider === 'instagram' || provider === 'instagram-standalone'
@@ -517,11 +535,15 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
         short_link: z.boolean().default(false).optional()
           .describe('URLs als Kurzlink.'),
         tags: z.array(z.string()).default([]).optional()
-          .describe('Optionale Tags.'),
+          .describe('Vorhandene Workspace-Tags als IDs oder exakte Namen aus list_tags. Mehrere erlaubt. Unbekannte Tags werden abgelehnt.'),
       },
       async ({ integration_id, type = 'now', date, posts, short_link = false, tags = [], settings, engagements }) => {
 
         try { await requireEngagementApi(); } catch (error) { return toolError(error); }
+
+        let selectedTags;
+        try { selectedTags = await resolveTags(proxy, tags); }
+        catch (error) { return toolError(error); }
 
         // Resolve all media for all thread posts
         const value = [];
@@ -547,7 +569,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           type,
           date: effectiveDate,
           shortLink: short_link,
-          tags,
+          tags: selectedTags,
           useDefaultDelay: true,
           posts: [{
             integration: { id: integration_id },
