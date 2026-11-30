@@ -148,7 +148,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           const response = await proxy('GET', mediaRoute(media_id), {});
           const result = toolResult(response);
           const uri = response.body?.path;
-          if (!result.isError && typeof uri === 'string' && /^https?:\\/\\//i.test(uri)) {
+          if (!result.isError && typeof uri === 'string' && (uri.startsWith('https://') || uri.startsWith('http://'))) {
             result.content.push({ type: 'resource_link', uri, name: response.body.originalName || response.body.name || media_id });
           }
           return result;
