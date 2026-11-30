@@ -339,6 +339,22 @@
       <div id="testPostizMsg" class="hidden mt-2 text-xs"></div>
     </div>
 
+    <!-- Global: GitHub updates -->
+    <div class="bg-gray-900 border border-gray-800 rounded-xl p-5 mb-4">
+      <h3 class="font-medium text-white mb-1">GitHub-Updates</h3>
+      <p class="text-xs text-gray-400 mb-4">Aktuellen main-Branch laden und den jeweiligen Dienst neu starten. Während des Neustarts kann der Dienst kurz nicht erreichbar sein.</p>
+      <div class="space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-800 pb-3">
+          <div><p class="text-sm text-white">Postiz Permission Wrapper</p><p id="update-status-wrapper" class="text-xs text-gray-400">Status wird geladen…</p></div>
+          <button type="button" data-update-target="wrapper" disabled class="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-sm px-4 py-2 rounded-lg">Wrapper aktualisieren &amp; neu starten</button>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div><p class="text-sm text-white">Postiz (Hauptinstanz)</p><p id="update-status-postiz" class="text-xs text-gray-400">Status wird geladen…</p></div>
+          <button type="button" data-update-target="postiz" disabled class="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-sm px-4 py-2 rounded-lg">Postiz aktualisieren &amp; neu starten</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Global: Change Password -->
     <div class="bg-gray-900 border border-gray-800 rounded-xl p-5">
       <div class="flex items-start justify-between mb-1">
@@ -513,10 +529,69 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
 
     if (btn.dataset.tab === 'channels')  loadChannels();
     if (btn.dataset.tab === 'activity')  loadActivity();
-    if (btn.dataset.tab === 'settings')  renderKeyDetails();
+    if (btn.dataset.tab === 'settings') { renderKeyDetails(); refreshUpdates(); }
     if (btn.dataset.tab === 'analytics') loadAnalytics();
   });
 });
+
+// ── GitHub maintenance ────────────────────────────────────────────────────
+let updateCsrf = '';
+let updatePoll = null;
+const pendingUpdates = new Map();
+const updateButtons = [...document.querySelectorAll('[data-update-target]')];
+async function refreshUpdates() {
+  clearTimeout(updatePoll);
+  try {
+    const res = await fetch(BASE + '/admin/api/updates', { cache: 'no-store' });
+    if (!res.ok) throw new Error('Status nicht verfügbar');
+    const data = await res.json();
+    updateCsrf = data.csrf;
+    let busy = false;
+    for (const button of updateButtons) {
+      const target = button.dataset.updateTarget;
+      const info = data[target];
+      const pending = pendingUpdates.get(target);
+      if (pending && info.last?.id && info.last.id !== pending.previousId && !info.busy && info.last.state !== 'running') {
+        pendingUpdates.delete(target);
+      } else if (pending && Date.now() - pending.at > 60000 && !info.busy) {
+        pendingUpdates.delete(target);
+        showToast('Update-Start nicht bestätigt. Dienststatus prüfen.', true);
+      }
+      const waiting = pendingUpdates.has(target);
+      const running = info.busy || waiting;
+      busy ||= running;
+      button.disabled = !info.available || running;
+      const last = info.last;
+      let status = !info.available ? 'Update-Dienst nicht eingerichtet' :
+        running ? 'Update läuft / Neustart wird geprüft…' :
+        last?.state === 'success' ? 'Erfolgreich · ' + (last.revision || '') :
+        last?.state === 'failed' || info.serviceResult === 'exit-code' ? 'Update fehlgeschlagen · ' + (last?.step || 'Dienst prüfen') :
+        last?.state === 'running' ? 'Letzter Lauf wurde unterbrochen' : 'Bereit';
+      if (last?.at && !running) status += ' · ' + new Date(last.at).toLocaleString('de-DE');
+      document.getElementById('update-status-' + target).textContent = status;
+    }
+    if (busy) updatePoll = setTimeout(refreshUpdates, 3000);
+  } catch {
+    updateButtons.forEach(button => { button.disabled = true; });
+    for (const button of updateButtons) document.getElementById('update-status-' + button.dataset.updateTarget).textContent = 'Verbindung unterbrochen – Status wird erneut geprüft…';
+    updatePoll = setTimeout(refreshUpdates, 5000);
+  }
+}
+updateButtons.forEach(button => button.addEventListener('click', async () => {
+  const target = button.dataset.updateTarget;
+  if (!confirm((target === 'wrapper' ? 'Wrapper' : 'Postiz') + ' von GitHub aktualisieren und neu starten?')) return;
+  button.disabled = true;
+  try {
+    const res = await fetch(BASE + '/admin/api/updates/' + target, {
+      method: 'POST', headers: { 'X-Update-CSRF': updateCsrf }
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Update konnte nicht gestartet werden');
+    pendingUpdates.set(target, { previousId: data.previousId, at: Date.now() });
+    showToast('Update angefordert. Der Status wird automatisch geprüft.');
+  } catch (error) { showToast(error.message, true); }
+  refreshUpdates();
+}));
 
 // ── Logout ────────────────────────────────────────────────────────────────
 document.getElementById('logoutBtn').addEventListener('click', async () => {
