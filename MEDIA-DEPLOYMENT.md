@@ -34,3 +34,9 @@ Example (use the actual integration ID and video URL):
 - Smoke test with an unlisted/draft video on an authorized channel, verify metadata and actual media ID, then test an actual authorized scheduled upload separately. Do not assume a draft proves publish validation.
 
 Run npm test on Linux/Node 22. Tests use synthetic media and a local mock API; they do not publish anything.
+
+## Media library (wrapper 2.2)
+
+Deploy Postiz fork's media GET/DELETE routes first, then the wrapper. In Settings select an API key and enable media deletion only for trusted agents. Default is off for all existing and new keys; reads are organization-wide as before. Both REST and MCP check the current DB permission on every deletion and record the result. Deletion is soft only; no storage files are deleted. Do not equate this with reclaiming disk space.
+
+Use list_media (page/search) and get_media (media_id) to find existing files. get_media returns metadata and a resource link for absolute URLs. upload_media returns media_ids, media_paths (postiz:ID) and media_urls. Use media_paths for all subsequent posts/threads; no reupload. Identical staged bytes use a persistent SHA-256 cache scoped to the configured upstream and key, with a live status check on reuse and in-process concurrent upload coalescing. A new upstream API key starts a fresh cache. Uploads from before this change can be reused by ID, but are not automatically hashed. Existing multipart /upload remains wrapper staging. Google-hosted direct references are not enabled: remote sources still pass existing validation and upload to Postiz.

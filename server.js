@@ -10,6 +10,7 @@ const { applyPolicy }    = require('./policy');
 const { trackPostMutation } = require('./post-tracking');
 const { assertNewPosts, authorizePostMutation, authorizeMoves } = require('./mutation-policy');
 const adminRoutes        = require('./admin-routes');
+const { deleteMedia } = require('./media-library');
 const { mountMcpRoutes } = require('./mcp-server');
 const oauthRoutes       = require('./oauth-routes');
 
@@ -164,6 +165,18 @@ async function bootstrap() {
     } catch (err) {
       console.error('[proxy] POST /public/v1/posts error:', err.message);
       res.status(502).json({ error: 'Upstream error' });
+    }
+  });
+
+  app.delete('/public/v1/media/:id', requireWrapperKey, async (req, res) => {
+    try {
+      const postizKey = db.getPostizApiKey();
+      if (!postizKey) return res.status(503).json({ error: 'Postiz API key not configured' });
+      const proxy = (method, route, body) => proxyToPostiz(method, API_PREFIX + route, body, postizKey);
+      const result = await deleteMedia(db, req.apiKeyId, proxy, req.params.id);
+      res.status(result.status).json(result.body);
+    } catch (error) {
+      res.status(502).json({ error: error.message === 'Invalid media ID' ? error.message : 'Media deletion failed' });
     }
   });
 

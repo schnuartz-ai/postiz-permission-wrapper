@@ -85,7 +85,10 @@ async function stage(stream, mime, signal, publish = true) {
   const file = path.join(STAGING_DIR, name);
   try {
     await fsp.mkdir(STAGING_DIR, { recursive: true, mode: 0o700 });
-    await pipeline(stream, byteLimiter(limitFor(mime)), fs.createWriteStream(file, { flags: 'wx', mode: 0o600 }), { signal });
+    const digest = crypto.createHash('sha256');
+    const hashing = new Transform({ transform(chunk, _encoding, cb) { digest.update(chunk); cb(null, chunk); } });
+    await pipeline(stream, byteLimiter(limitFor(mime)), hashing, fs.createWriteStream(file, { flags: 'wx', mode: 0o600 }), { signal });
+    const hash = digest.digest('hex');
     const handle = await fsp.open(file, 'r');
     try {
       const prefix = Buffer.alloc(16);
@@ -93,11 +96,11 @@ async function stage(stream, mime, signal, publish = true) {
       if (!signatureMatches(mime, prefix.subarray(0, bytesRead))) throw new Error('Media content does not match MIME type');
     } finally { await handle.close(); }
     const { size } = await fsp.stat(file);
-    if (!publish) return { file, mime, size };
+    if (!publish) return { file, mime, size, hash };
     await fsp.mkdir(UPLOAD_DIR, { recursive: true });
     const publicFile = path.join(UPLOAD_DIR, name);
     await fsp.rename(file, publicFile);
-    return { file: publicFile, mime, size, url: PUBLIC_BASE + '/' + name };
+    return { file: publicFile, mime, size, hash, url: PUBLIC_BASE + '/' + name };
   } catch (error) {
     stream.destroy();
     await fsp.unlink(file).catch(() => {});
@@ -179,4 +182,4 @@ async function resolveAndUploadMedia(input, apiKey) {
   finally { await fsp.unlink(media.file).catch(() => {}); }
 }
 
-module.exports = { UPLOAD_DIR, PUBLIC_BASE, TYPES, MAX_LIMIT, limitFor, publicAddress, signatureMatches, byteLimiter, stage, stageSource, resolveAndUploadMedia };
+module.exports = { UPLOAD_DIR, PUBLIC_BASE, TYPES, MAX_LIMIT, limitFor, publicAddress, signatureMatches, byteLimiter, stage, stageSource, uploadToPostiz, mimeFromPath, resolveAndUploadMedia };
