@@ -564,8 +564,8 @@ async function refreshUpdates() {
       const last = info.last;
       let status = !info.available ? 'Update-Dienst nicht eingerichtet' :
         running ? 'Update läuft / Neustart wird geprüft…' :
+        (info.serviceResult && info.serviceResult !== 'success') || last?.state === 'failed' ? 'Update fehlgeschlagen · ' + (last?.step || 'Dienst prüfen') :
         last?.state === 'success' ? 'Erfolgreich · ' + (last.revision || '') :
-        last?.state === 'failed' || info.serviceResult === 'exit-code' ? 'Update fehlgeschlagen · ' + (last?.step || 'Dienst prüfen') :
         last?.state === 'running' ? 'Letzter Lauf wurde unterbrochen' : 'Bereit';
       if (last?.at && !running) status += ' · ' + new Date(last.at).toLocaleString('de-DE');
       document.getElementById('update-status-' + target).textContent = status;
