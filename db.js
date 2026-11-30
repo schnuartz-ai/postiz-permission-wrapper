@@ -48,6 +48,27 @@ function _initSchema() {
       created_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS post_attribution (
+      post_id TEXT PRIMARY KEY,
+      key_id TEXT NOT NULL,
+      agent_name TEXT NOT NULL,
+      integration_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      initial_type TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS post_attribution_created ON post_attribution(created_at);
+    CREATE TABLE IF NOT EXISTS post_activity (
+      id INTEGER PRIMARY KEY,
+      timestamp INTEGER NOT NULL,
+      key_id TEXT NOT NULL,
+      agent_name TEXT NOT NULL,
+      action TEXT NOT NULL,
+      outcome TEXT NOT NULL,
+      count INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS post_activity_time ON post_activity(timestamp);
+    CREATE INDEX IF NOT EXISTS activity_log_time ON activity_log(timestamp);
+
     CREATE TABLE IF NOT EXISTS api_key_policies (
       key_id       TEXT NOT NULL,
       channel_id   TEXT NOT NULL,
@@ -250,6 +271,53 @@ function getRecentActivity(limit = 50) {
     .all(limit);
 }
 
+// Attribution survives renames, rotation and deletion of the API key.
+function recordPostActivity({ keyId, agentName, timestamp, action, outcome, count, posts = [], initialType }) {
+  const database = getDb();
+  const insert = database.prepare(`
+    INSERT OR IGNORE INTO post_attribution
+      (post_id, key_id, agent_name, integration_id, created_at, initial_type)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  database.transaction(() => {
+    if (action === 'create') {
+      count = posts.reduce((n, post) => n + insert.run(post.id, keyId, agentName,
+        post.integration, timestamp, initialType).changes, 0);
+    }
+    database.prepare(`
+      INSERT INTO post_activity (timestamp, key_id, agent_name, action, outcome, count)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(timestamp, keyId, agentName, action, outcome, count);
+  })();
+}
+
+function getPostAnalytics(start, end, postIds) {
+  const database = getDb();
+  return database.transaction(() => ({
+    // Retain attribution even if a post has been rescheduled outside its creation window.
+    attribution: postIds.length ? database.prepare(`
+      SELECT post_id, key_id, agent_name FROM post_attribution
+      WHERE post_id IN (SELECT value FROM json_each(?))
+    `).all(JSON.stringify([...new Set(postIds)])) : [],
+    agents: database.prepare('SELECT id, name FROM api_keys').all(),
+    activities: database.prepare(`
+      SELECT key_id, agent_name, action, outcome, SUM(count) AS count, COUNT(*) AS requests
+      FROM post_activity WHERE timestamp >= ? AND timestamp < ?
+      GROUP BY key_id, agent_name, action, outcome
+    `).all(start, end),
+    initial: database.prepare(`
+      SELECT key_id, agent_name, initial_type, COUNT(*) AS count
+      FROM post_attribution WHERE created_at >= ? AND created_at < ?
+      GROUP BY key_id, agent_name, initial_type
+    `).all(start, end),
+    blocked: database.prepare(`
+      SELECT key_id, COUNT(*) AS count FROM activity_log
+      WHERE timestamp >= ? AND timestamp < ? AND policy_applied = 'blocked' AND key_id IS NOT NULL
+      GROUP BY key_id
+    `).all(start, end)
+  }))();
+}
+
 // ── Session secret ────────────────────────────────────────────────────────────
 function getSessionSecret() {
   let secret = getConfig('session_secret');
@@ -286,5 +354,7 @@ module.exports = {
   getAllChannelPolicies,
   logActivity,
   getRecentActivity,
+  recordPostActivity,
+  getPostAnalytics,
   getSessionSecret,
 };
