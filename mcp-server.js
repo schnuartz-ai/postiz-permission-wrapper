@@ -1,4 +1,5 @@
 'use strict';
+const { trackPostMutation } = require('./post-tracking');
 const { McpServer }                     = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { z }                             = require('zod');
@@ -77,7 +78,8 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
     async function proxy(method, urlPath, body) {
       const postizKey = db.getPostizApiKey();
       if (!postizKey) throw new Error('Postiz API key nicht konfiguriert.');
-      return proxyToPostiz(method, apiPrefix + urlPath, body || {}, postizKey);
+      return trackPostMutation(db, keyId, method, urlPath, body,
+        () => proxyToPostiz(method, apiPrefix + urlPath, body || {}, postizKey));
     }
 
     // Das Postiz-Backend hat keine GET-Route für einzelne Posts, und DELETE
@@ -545,16 +547,10 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
         const sd  = start_date || new Date(now.getTime() - 30 * 86400 * 1000).toISOString();
         const ed  = end_date   || new Date(now.getTime() +      86400 * 1000).toISOString();
 
-        const allPosts = [];
-        let page = 1;
-        while (true) {
-          const qs = new URLSearchParams({ page: String(page), limit: '100', startDate: sd, endDate: ed });
-          const r  = await proxy('GET', `/public/v1/posts?${qs}`, {});
-          const posts = r.body?.posts || [];
-          allPosts.push(...posts);
-          if (posts.length < 100 || page >= 10) break;
-          page++;
-        }
+        const qs = new URLSearchParams({ startDate: sd, endDate: ed });
+        const r = await proxy('GET', `/public/v1/posts?${qs}`, {});
+        if (r.status < 200 || r.status >= 300 || !Array.isArray(r.body?.posts)) return toolResult(r);
+        const allPosts = require('./analytics').selectPosts(r.body.posts, sd, ed, 'publishDate');
 
         const byState = {}, byPlatform = {}, byAccount = {}, byDay = {};
         for (const post of allPosts) {
@@ -608,16 +604,10 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
         const sd  = start_date || new Date(now.getTime() - 90 * 86400 * 1000).toISOString();
         const ed  = end_date   || new Date(now.getTime() +      86400 * 1000).toISOString();
 
-        const allPosts = [];
-        let page = 1;
-        while (true) {
-          const qs = new URLSearchParams({ page: String(page), limit: '100', startDate: sd, endDate: ed });
-          const r  = await proxy('GET', `/public/v1/posts?${qs}`, {});
-          const posts = r.body?.posts || [];
-          allPosts.push(...posts);
-          if (posts.length < 100 || page >= 10) break;
-          page++;
-        }
+        const qs = new URLSearchParams({ startDate: sd, endDate: ed });
+        const r = await proxy('GET', `/public/v1/posts?${qs}`, {});
+        if (r.status < 200 || r.status >= 300 || !Array.isArray(r.body?.posts)) return toolResult(r);
+        const allPosts = require('./analytics').selectPosts(r.body.posts, sd, ed, 'publishDate');
 
         const accounts = {};
         for (const post of allPosts) {
