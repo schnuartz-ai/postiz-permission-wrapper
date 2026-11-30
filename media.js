@@ -11,6 +11,7 @@ const { Readable, Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 
 const UPLOAD_DIR = path.join(__dirname, 'public', 'uploads');
+const STAGING_DIR = path.join(__dirname, '.media-staging');
 const PUBLIC_BASE = (process.env.WRAPPER_PUBLIC_UPLOAD_BASE || 'https://postiz.clavastack.com/wrapper/uploads').replace(/\/+$/, '');
 const TYPES = Object.freeze({ 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp', 'video/mp4': '.mp4' });
 const MIME_BY_EXT = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.mp4': 'video/mp4' };
@@ -57,7 +58,7 @@ async function openRemote(input, signal, hops = 0) {
   }
   const header = (response.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
   const mime = header && header !== 'application/octet-stream' ? header : mimeFromPath(url.pathname);
-  if (!TYPES[mime] || Number(response.headers['content-length']) > limitFor(mime)) {
+  if (!Object.hasOwn(TYPES, mime) || Number(response.headers['content-length']) > limitFor(mime)) {
     response.destroy(); throw new Error('Unsupported or oversized media');
   }
   return { stream: response, mime };
@@ -78,12 +79,12 @@ function byteLimiter(max) {
     cb(total > max ? new Error('Media size limit exceeded') : null, chunk);
   } });
 }
-async function stage(stream, mime, signal) {
-  if (!TYPES[mime]) { stream.destroy(); throw new Error('Unsupported media type'); }
-  await fsp.mkdir(UPLOAD_DIR, { recursive: true });
+async function stage(stream, mime, signal, publish = true) {
+  if (!Object.hasOwn(TYPES, mime)) { stream.destroy(); throw new Error('Unsupported media type'); }
   const name = crypto.randomUUID() + TYPES[mime];
-  const file = path.join(UPLOAD_DIR, name);
+  const file = path.join(STAGING_DIR, name);
   try {
+    await fsp.mkdir(STAGING_DIR, { recursive: true, mode: 0o700 });
     await pipeline(stream, byteLimiter(limitFor(mime)), fs.createWriteStream(file, { flags: 'wx', mode: 0o600 }), { signal });
     const handle = await fsp.open(file, 'r');
     try {
@@ -92,8 +93,13 @@ async function stage(stream, mime, signal) {
       if (!signatureMatches(mime, prefix.subarray(0, bytesRead))) throw new Error('Media content does not match MIME type');
     } finally { await handle.close(); }
     const { size } = await fsp.stat(file);
-    return { file, mime, size, url: PUBLIC_BASE + '/' + name };
+    if (!publish) return { file, mime, size };
+    await fsp.mkdir(UPLOAD_DIR, { recursive: true });
+    const publicFile = path.join(UPLOAD_DIR, name);
+    await fsp.rename(file, publicFile);
+    return { file: publicFile, mime, size, url: PUBLIC_BASE + '/' + name };
   } catch (error) {
+    stream.destroy();
     await fsp.unlink(file).catch(() => {});
     throw error;
   }
@@ -114,12 +120,12 @@ async function openLocal(input, allowedRoots) {
     return { stream: handle.createReadStream(), mime };
   } catch (error) { await handle.close(); throw error; }
 }
-async function stageSource(input) {
+async function stageSource(input, publish = true) {
   const signal = AbortSignal.timeout(5 * 60 * 1000);
   let source;
   if (input.startsWith('data:')) {
     const match = input.match(/^data:([^;]+);base64,([A-Za-z0-9+/]+={0,2})$/);
-    if (!match || !TYPES[match[1]] || match[2].length > Math.ceil(limitFor(match[1]) / 3) * 4) throw new Error('Invalid or oversized data URL');
+    if (!match || !Object.hasOwn(TYPES, match[1]) || match[2].length > Math.ceil(limitFor(match[1]) / 3) * 4) throw new Error('Invalid or oversized data URL');
     source = { stream: Readable.from([Buffer.from(match[2], 'base64')]), mime: match[1] };
   } else if (input.startsWith(PUBLIC_BASE + '/')) {
     const name = input.slice(PUBLIC_BASE.length + 1);
@@ -131,7 +137,7 @@ async function stageSource(input) {
     if (!path.isAbsolute(input)) throw new Error('Use an absolute media path or URL');
     source = await openLocal(input, roots());
   }
-  return stage(source.stream, source.mime, signal);
+  return stage(source.stream, source.mime, signal, publish);
 }
 async function uploadToPostiz(media, apiKey) {
   if (!apiKey) throw new Error('Postiz API key not configured');
@@ -168,7 +174,7 @@ async function uploadToPostiz(media, apiKey) {
   });
 }
 async function resolveAndUploadMedia(input, apiKey) {
-  const media = await stageSource(input);
+  const media = await stageSource(input, false);
   try { return await uploadToPostiz(media, apiKey); }
   finally { await fsp.unlink(media.file).catch(() => {}); }
 }
