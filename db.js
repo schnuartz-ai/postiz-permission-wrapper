@@ -77,6 +77,7 @@ function _initSchema() {
       PRIMARY KEY (scope, hash)
     );
     CREATE INDEX IF NOT EXISTS media_cache_path ON media_upload_cache(scope, media_path);
+    CREATE INDEX IF NOT EXISTS media_cache_id ON media_upload_cache(scope, media_id);
 
     CREATE TABLE IF NOT EXISTS api_key_policies (
       key_id       TEXT NOT NULL,
@@ -203,7 +204,7 @@ function setMediaDelete(id, allowed) {
 }
 
 function getCachedMedia(scope, hash) {
-  return getDb().prepare('SELECT media_id, media_path FROM media_upload_cache WHERE scope = ? AND hash = ?').get(scope, hash);
+  return getDb().prepare('SELECT media_id FROM media_upload_cache WHERE scope = ? AND hash = ?').get(scope, hash);
 }
 function getCachedMediaByPath(scope, mediaPath) {
   return getDb().prepare('SELECT media_id FROM media_upload_cache WHERE scope = ? AND media_path = ? LIMIT 1').get(scope, mediaPath);

@@ -5,7 +5,7 @@ const { McpServer }                     = require('@modelcontextprotocol/sdk/ser
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { z }                             = require('zod');
 const { UPLOAD_DIR } = require('./media');
-const { mediaRoute, deleteMedia, resolveLibraryMedia } = require('./media-library');
+const { mediaRoute, deleteMedia, createMediaResolver } = require('./media-library');
 const { listTags, resolveTags } = require('./post-tags');
 const { targetIds } = require('./mutation-policy');
 const { buildSettings, validateMedia, validateSchedule } = require('./post-input');
@@ -95,11 +95,10 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
     }
 
     const policyFor = id => db.getKeyChannelPolicy(keyId, id);
-    const resolveAndUploadMedia = source => {
+    const mediaResolver = () => {
       const apiKey = db.getPostizApiKey();
-      // Keep upload and lookup on the same upstream credential.
       const mediaProxy = (method, route, body) => proxyToPostiz(method, apiPrefix + route, body || {}, apiKey);
-      return resolveLibraryMedia({ db, proxy: mediaProxy, apiKey, source });
+      return createMediaResolver({ db, proxy: mediaProxy, apiKey });
     };
     const preflight = posts => {
       for (const post of posts) {
@@ -182,6 +181,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           .describe('Liste von Medienpfaden/-quellen. Max. 10 Einträge.'),
       },
       async ({ file_paths }) => {
+        const resolveAndUploadMedia = mediaResolver();
         const media = [], errors = [];
         for (const [index, source] of file_paths.entries()) {
           try { media.push(await resolveAndUploadMedia(source)); }
@@ -247,6 +247,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           .describe('Vorhandene Workspace-Tags als IDs oder exakte Namen aus list_tags. Mehrere erlaubt. Unbekannte Tags werden abgelehnt.'),
       },
       async ({ integration_ids, content, type = 'now', post_type = 'post', date, media_paths, image_urls, short_link = false, tags = [], channel_settings = [] }) => {
+        const resolveAndUploadMedia = mediaResolver();
         if (new Set(integration_ids).size !== integration_ids.length ||
             new Set(channel_settings.map(entry => entry.integration_id)).size !== channel_settings.length ||
             channel_settings.some(entry => !integration_ids.includes(entry.integration_id))) {
@@ -387,6 +388,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           .describe('Vorhandene Workspace-Tags als IDs oder exakte Namen aus list_tags. Mehrere erlaubt. Unbekannte Tags werden abgelehnt.'),
       },
       async ({ integration_id, type = 'now', date, posts, short_link = false, tags = [], settings, engagements }) => {
+        const resolveAndUploadMedia = mediaResolver();
 
         try {
           validateSchedule(type, date);

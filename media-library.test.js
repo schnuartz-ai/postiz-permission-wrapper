@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { mediaId, deleteMedia, lookupMedia, resolveLibraryMedia } = require('./media-library');
+const { mediaId, deleteMedia, lookupMedia, resolveLibraryMedia, createMediaResolver } = require('./media-library');
 
 test('media ids cannot change upstream route', () => {
   for (const id of ['../posts', '%2f', 'x?y', '', 'x/y']) assert.throws(() => mediaId(id));
@@ -36,4 +36,26 @@ test('existing media uses actual upstream id and does not upload', async () => {
   assert.equal(await lookupMedia(async () => ({ status: 404 }), 'a'), null);
   await assert.rejects(lookupMedia(async () => ({ status: 200, body: { id: 'b', status: 'ready', path: 'a.mp4' } }), 'a'), /Invalid/);
   await assert.rejects(lookupMedia(async () => ({ status: 200, body: { id: 'a', status: 'processing', path: 'a.mp4' } }), 'a'), /not ready/);
+});
+
+test('one tool invocation resolves repeated media only once, next invocation verifies again', async () => {
+  let reads = 0;
+  const options = { db: {}, apiKey: 'key', proxy: async () => {
+    reads++;
+    return { status: 200, body: { id: 'a', status: 'ready', path: 'https://example.com/a.mp4' } };
+  } };
+  const resolve = createMediaResolver(options);
+  await Promise.all([resolve('postiz:a'), resolve('postiz:a')]);
+  await resolve('postiz:a');
+  assert.equal(reads, 1);
+  await createMediaResolver(options)('postiz:a');
+  assert.equal(reads, 2);
+});
+
+test('failed or ambiguous upstream deletion is not reported as success', async () => {
+  const audit = [];
+  const db = { getApiKeyById: () => ({ media_delete: 1 }), logActivity: x => audit.push(x) };
+  assert.equal((await deleteMedia(db, 'agent', async () => ({ status: 200, body: {} }), 'a')).status, 502);
+  await assert.rejects(deleteMedia(db, 'agent', async () => { throw new Error('network'); }, 'a'));
+  assert.deepEqual(audit.map(x => x.effectiveType), ['failed', 'uncertain']);
 });

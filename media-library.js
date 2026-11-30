@@ -20,9 +20,14 @@ async function deleteMedia(db, keyId, proxy, id) {
     audit('blocked');
     return { status: 403, body: { error: 'Media deletion is not permitted for this agent' } };
   }
-  const response = await proxy('DELETE', route, {});
+  let response;
+  try { response = await proxy('DELETE', route, {}); }
+  catch (error) { audit('uncertain'); throw error; }
   const success = response.status >= 200 && response.status < 300 && response.body?.deleted === true;
   audit(success ? 'deleted' : 'failed');
+  if (!success && response.status >= 200 && response.status < 300) {
+    return { status: 502, body: { error: 'Postiz did not confirm media deletion' } };
+  }
   return response;
 }
 async function lookupMedia(proxy, id) {
@@ -47,7 +52,7 @@ async function resolveLibraryMedia({ db, proxy, apiKey, source }) {
     if (!media) throw new Error('Postiz media not found');
     return media;
   }
-  const byPath = db.getCachedMediaByPath(scope, source);
+  const byPath = source.startsWith('http://') || source.startsWith('https://') ? db.getCachedMediaByPath(scope, source) : null;
   if (byPath) {
     const media = await lookupMedia(proxy, byPath.media_id);
     if (!media) {
@@ -77,4 +82,14 @@ async function resolveLibraryMedia({ db, proxy, apiKey, source }) {
   } finally { await fs.unlink(staged.file).catch(() => {}); }
 }
 
-module.exports = { mediaId, mediaRoute, deleteMedia, lookupMedia, resolveLibraryMedia };
+// One resolver per tool invocation: repeated sources (e.g. thread or thumbnail)
+// need neither another download nor a second upstream lookup in the same operation.
+function createMediaResolver(options) {
+  const resolved = new Map();
+  return source => {
+    if (!resolved.has(source)) resolved.set(source, resolveLibraryMedia({ ...options, source }));
+    return resolved.get(source);
+  };
+}
+
+module.exports = { mediaId, mediaRoute, deleteMedia, lookupMedia, resolveLibraryMedia, createMediaResolver };

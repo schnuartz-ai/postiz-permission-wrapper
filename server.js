@@ -168,18 +168,6 @@ async function bootstrap() {
     }
   });
 
-  app.delete('/public/v1/media/:id', requireWrapperKey, async (req, res) => {
-    try {
-      const postizKey = db.getPostizApiKey();
-      if (!postizKey) return res.status(503).json({ error: 'Postiz API key not configured' });
-      const proxy = (method, route, body) => proxyToPostiz(method, API_PREFIX + route, body, postizKey);
-      const result = await deleteMedia(db, req.apiKeyId, proxy, req.params.id);
-      res.status(result.status).json(result.body);
-    } catch (error) {
-      res.status(502).json({ error: error.message === 'Invalid media ID' ? error.message : 'Media deletion failed' });
-    }
-  });
-
   app.all('/public/v1/*', requireWrapperKey, async (req, res) => {
     const postizKey = db.getPostizApiKey();
     if (!postizKey)
@@ -191,6 +179,11 @@ async function bootstrap() {
       const proxy = (method, url, body) => proxyToPostiz(method, API_PREFIX + url, body, postizKey);
       const policyFor = id => db.getKeyChannelPolicy(req.apiKeyId, id);
       if (!['GET', 'HEAD'].includes(req.method)) {
+        const media = req.method === 'DELETE' && req.path.match(/^[/]public[/]v1[/]media[/]([a-zA-Z0-9_-]{1,128})$/);
+        if (media) {
+          const result = await deleteMedia(db, req.apiKeyId, proxy, media[1]);
+          return res.status(result.status).json(result.body);
+        }
         try {
           if (req.method === 'POST' && req.path === '/public/v1/posts/reschedule') {
             await authorizeMoves(proxy, policyFor, req.body?.moves);

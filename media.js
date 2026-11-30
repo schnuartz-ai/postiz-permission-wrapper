@@ -72,11 +72,13 @@ function signatureMatches(mime, b) {
   if (mime === 'video/mp4') return b.toString('ascii',4,8) === 'ftyp';
   return false;
 }
-function byteLimiter(max) {
+function byteLimiter(max, inspect = () => {}) {
   let total = 0;
   return new Transform({ transform(chunk, _enc, cb) {
     total += chunk.length;
-    cb(total > max ? new Error('Media size limit exceeded') : null, chunk);
+    if (total > max) return cb(new Error('Media size limit exceeded'));
+    inspect(chunk);
+    cb(null, chunk);
   } });
 }
 async function stage(stream, mime, signal, publish = true) {
@@ -85,22 +87,20 @@ async function stage(stream, mime, signal, publish = true) {
   const file = path.join(STAGING_DIR, name);
   try {
     await fsp.mkdir(STAGING_DIR, { recursive: true, mode: 0o700 });
-    const digest = crypto.createHash('sha256');
-    const hashing = new Transform({ transform(chunk, _encoding, cb) { digest.update(chunk); cb(null, chunk); } });
-    await pipeline(stream, byteLimiter(limitFor(mime)), hashing, fs.createWriteStream(file, { flags: 'wx', mode: 0o600 }), { signal });
-    const hash = digest.digest('hex');
-    const handle = await fsp.open(file, 'r');
-    try {
-      const prefix = Buffer.alloc(16);
-      const { bytesRead } = await handle.read(prefix, 0, prefix.length, 0);
-      if (!signatureMatches(mime, prefix.subarray(0, bytesRead))) throw new Error('Media content does not match MIME type');
-    } finally { await handle.close(); }
-    const { size } = await fsp.stat(file);
-    if (!publish) return { file, mime, size, hash };
+    const digest = publish ? null : crypto.createHash('sha256');
+    const prefix = Buffer.alloc(16);
+    let prefixSize = 0, size = 0;
+    await pipeline(stream, byteLimiter(limitFor(mime), chunk => {
+      size += chunk.length;
+      digest?.update(chunk);
+      if (prefixSize < prefix.length) prefixSize += chunk.copy(prefix, prefixSize, 0, Math.min(chunk.length, prefix.length - prefixSize));
+    }), fs.createWriteStream(file, { flags: 'wx', mode: 0o600 }), { signal });
+    if (!signatureMatches(mime, prefix.subarray(0, prefixSize))) throw new Error('Media content does not match MIME type');
+    if (!publish) return { file, mime, size, hash: digest.digest('hex') };
     await fsp.mkdir(UPLOAD_DIR, { recursive: true });
     const publicFile = path.join(UPLOAD_DIR, name);
     await fsp.rename(file, publicFile);
-    return { file: publicFile, mime, size, hash, url: PUBLIC_BASE + '/' + name };
+    return { file: publicFile, mime, size, url: PUBLIC_BASE + '/' + name };
   } catch (error) {
     stream.destroy();
     await fsp.unlink(file).catch(() => {});
