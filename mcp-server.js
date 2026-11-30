@@ -2,218 +2,18 @@
 const { McpServer }                     = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { z }                             = require('zod');
-const path                              = require('path');
-const db                                = require('./db');
-const fs                                = require('fs');
-const http                              = require('http');
-const https                             = require('https');
-const crypto                            = require('crypto');
+const { UPLOAD_DIR, stageSource, resolveAndUploadMedia: uploadMedia } = require('./media');
 const { listTags, resolveTags } = require('./post-tags');
+const { targetIds } = require('./mutation-policy');
+const { buildSettings, validateMedia, validateSchedule } = require('./post-input');
 
-const UPLOAD_DIR    = path.join(__dirname, 'public', 'uploads');
-const PUBLIC_BASE   = 'https://postiz.clavastack.com/wrapper/uploads';
-const ALLOWED_TYPES = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' };
-// Local paths the wrapper is allowed to read from
-const ALLOWED_DIRS  = ['/home/', '/tmp/', '/mnt/', '/opt/postiz-wrapper/public/'];
-
-// ---------------------------------------------------------------------------
-// Media helpers
-// ---------------------------------------------------------------------------
-
-function extFromMime(mime) {
-  return ALLOWED_TYPES[mime] || null;
-}
-
-function extFromPath(filePath) {
-  const map = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
-  const e = path.extname(filePath).toLowerCase();
-  return { mime: map[e] || null, ext: ALLOWED_TYPES[map[e]] || null };
-}
-
-function saveBuffer(buf, ext, hint) {
-  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-  const uid  = crypto.randomBytes(8).toString('hex');
-  const base = hint ? path.basename(hint).replace(/[^a-zA-Z0-9._-]/g, '_').replace(/\.[^.]+$/, '') : 'media';
-  const name = `${base}_${uid}${ext}`;
-  fs.writeFileSync(path.join(UPLOAD_DIR, name), buf);
-  return `${PUBLIC_BASE}/${name}`;
-}
-
-async function downloadUrl(srcUrl) {
-  return new Promise((resolve, reject) => {
-    const lib = srcUrl.startsWith('https') ? https : http;
-    const req = lib.get(srcUrl, { headers: { 'User-Agent': 'PostizWrapper/1.0' } }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        return downloadUrl(res.headers.location).then(resolve).catch(reject);
-      }
-      if (res.statusCode !== 200) return reject(new Error(`HTTP ${res.statusCode}`));
-      const chunks = [];
-      res.on('data', c => chunks.push(c));
-      res.on('end', () => resolve({ buf: Buffer.concat(chunks), ct: (res.headers['content-type'] || '').split(';')[0].trim() }));
-      res.on('error', reject);
-    });
-    req.on('error', reject);
-  });
-}
-
-/**
- * Resolves a single media item to a public wrapper URL.
- * Accepts:
- *   - data:image/...;base64,...   (base64 data URL — recommended for ChatGPT)
- *   - https?://...                (remote URL — downloaded and re-hosted)
- *   - /absolute/path              (local server file — must be in ALLOWED_DIRS)
- *
- * Returns { url: string, size_bytes: number, source: string }
- * Throws on error.
- */
-async function resolveMediaItem(item) {
-  // ── 1. Base64 data URL ────────────────────────────────────────────────────
-  if (item.startsWith('data:')) {
-    const m = item.match(/^data:([^;]+);base64,(.+)$/s);
-    if (!m) throw new Error(`Ungültiges data-URL-Format`);
-    const mime   = m[1];
-    const ext    = extFromMime(mime);
-    if (!ext) throw new Error(`Nicht unterstützter MIME-Typ in data-URL: ${mime}`);
-    const buf = Buffer.from(m[2], 'base64');
-    if (buf.length === 0)              throw new Error('data-URL enthält leere Daten');
-    if (buf.length > 20 * 1024 * 1024) throw new Error('Datei zu groß (max. 20 MB)');
-    const url = saveBuffer(buf, ext, 'upload');
-    return { url, size_bytes: buf.length, source: 'base64' };
-  }
-
-  // ── 2. Remote URL ─────────────────────────────────────────────────────────
-  if (/^https?:\/\//.test(item)) {
-    const { buf, ct } = await downloadUrl(item);
-    const ext = extFromMime(ct)
-      || (item.match(/\.(png|jpe?g|gif|webp)(\?|$)/i)
-          ? extFromMime({ png:'image/png', jpg:'image/jpeg', jpeg:'image/jpeg', gif:'image/gif', webp:'image/webp' }[item.match(/\.(png|jpe?g|gif|webp)/i)[1].toLowerCase()] )
-          : null);
-    if (!ext) throw new Error(`Nicht unterstützter Typ: ${ct || 'unbekannt'}`);
-    if (buf.length === 0)              throw new Error('Remote-Datei ist leer');
-    if (buf.length > 20 * 1024 * 1024) throw new Error('Remote-Datei zu groß (max. 20 MB)');
-    const url = saveBuffer(buf, ext, path.basename(item.split('?')[0]) || 'remote');
-    return { url, size_bytes: buf.length, source: 'url' };
-  }
-
-  // ── 3. Local file path ────────────────────────────────────────────────────
-  const normalized = path.resolve(item);
-  if (!ALLOWED_DIRS.some(d => normalized.startsWith(d))) {
-    throw new Error(`Pfad nicht erlaubt: ${normalized}. Erlaubt: ${ALLOWED_DIRS.join(', ')}`);
-  }
-  const { mime, ext } = extFromPath(normalized);
-  if (!ext) throw new Error(`Nicht unterstütztes Format: ${path.extname(normalized)}`);
-  let buf;
-  try { buf = fs.readFileSync(normalized); }
-  catch (e) { throw new Error(`Datei nicht lesbar: ${e.message}`); }
-  if (buf.length === 0)              throw new Error('Datei ist leer');
-  if (buf.length > 20 * 1024 * 1024) throw new Error('Datei zu groß (max. 20 MB)');
-  const url = saveBuffer(buf, ext, path.basename(normalized));
-  return { url, size_bytes: buf.length, source: normalized };
-}
-
-/**
- * Resolves an array of media items. Returns { urls: string[], errors: string[] }.
- * Never throws — errors are collected per item.
- */
 async function resolveMediaItems(items) {
-  const urls   = [];
-  const errors = [];
-  for (const item of items) {
-    try {
-      const r = await resolveMediaItem(item);
-      urls.push(r.url);
-    } catch (e) {
-      errors.push(`[${item.slice(0, 60)}]: ${e.message}`);
-    }
+  const urls = [], errors = [];
+  for (const [index, item] of items.entries()) {
+    try { urls.push((await stageSource(item)).url); }
+    catch (error) { errors.push('Media ' + (index + 1) + ': ' + error.message); }
   }
   return { urls, errors };
-}
-
-/**
- * Uploads a buffer to Postiz media library.
- * Returns { id, url } — both required by Postiz post creation API.
- */
-async function uploadToPostiz(buf, filename, mimeType) {
-  const postizKey = db.getPostizApiKey();
-  if (!postizKey) throw new Error('Postiz API key nicht konfiguriert.');
-
-  const boundary = '----FormBoundary' + crypto.randomBytes(8).toString('hex');
-  const body = Buffer.concat([
-    Buffer.from('--' + boundary + '\r\nContent-Disposition: form-data; name="file"; filename="' + filename + '"\r\nContent-Type: ' + mimeType + '\r\n\r\n'),
-    buf,
-    Buffer.from('\r\n--' + boundary + '--\r\n'),
-  ]);
-
-  return new Promise((resolve, reject) => {
-    const urlObj = new URL(process.env.POSTIZ_BASE_URL || 'http://localhost:4007');
-    const lib = urlObj.protocol === 'https:' ? require('https') : require('http');
-    const req = lib.request({
-      hostname: urlObj.hostname,
-      port:     urlObj.port || (urlObj.protocol === 'https:' ? 443 : 80),
-      path:     (process.env.POSTIZ_API_PREFIX || '/api') + '/public/v1/upload',
-      method:   'POST',
-      headers: {
-        'Authorization': postizKey,
-        'Content-Type':  'multipart/form-data; boundary=' + boundary,
-        'Content-Length': body.length,
-      },
-    }, res => {
-      let raw = '';
-      res.on('data', c => raw += c);
-      res.on('end', () => {
-        try {
-          const d = JSON.parse(raw);
-          if (!d.id) throw new Error('Kein id in Postiz-Antwort: ' + raw.slice(0, 200));
-          resolve({ id: d.id, url: d.path });
-        } catch (e) { reject(e); }
-      });
-    });
-    req.on('error', reject);
-    req.write(body);
-    req.end();
-  });
-}
-
-/**
- * Resolves a media item (data URL / https URL / local path) to a Postiz media object { id, url }.
- * Uploads to Postiz so the returned id is valid for post creation.
- */
-async function resolveAndUploadMedia(item) {
-  // Own wrapper uploads: Postiz accepts any non-null UUID as id,
-  // so we skip the round-trip download+upload and reference directly.
-  if (item.startsWith(PUBLIC_BASE + '/')) {
-    const uuid = require('crypto').randomBytes(16).toString('hex')
-      .replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, '$1-$2-$3-$4-$5');
-    return { id: uuid, url: item };
-  }
-
-  let buf, mimeType;
-
-  if (item.startsWith('data:')) {
-    const m = item.match(/^data:([^;]+);base64,(.+)$/s);
-    if (!m) throw new Error('Ungültiges data-URL-Format');
-    mimeType = m[1];
-    if (!extFromMime(mimeType)) throw new Error('Nicht unterstützter MIME-Typ: ' + mimeType);
-    buf = Buffer.from(m[2], 'base64');
-  } else if (/^https?:\/\//.test(item)) {
-    const r = await downloadUrl(item);
-    mimeType = r.ct || 'image/png';
-    buf = r.buf;
-  } else {
-    const normalized = path.resolve(item);
-    if (!ALLOWED_DIRS.some(d => normalized.startsWith(d)))
-      throw new Error('Pfad nicht erlaubt: ' + normalized);
-    const { mime } = extFromPath(normalized);
-    mimeType = mime || 'image/png';
-    buf = fs.readFileSync(normalized);
-  }
-
-  if (!buf || buf.length === 0) throw new Error('Datei ist leer');
-  if (buf.length > 20 * 1024 * 1024) throw new Error('Datei zu groß (max. 20 MB)');
-
-  const ext = extFromMime(mimeType) || '.png';
-  const filename = crypto.randomBytes(8).toString('hex') + ext;
-  return uploadToPostiz(buf, filename, mimeType);
 }
 
 /**
@@ -265,10 +65,11 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
   function createServer(keyId) {
     const server = new McpServer({
       name: 'Postiz Wrapper',
-      version: '2.0.0',
+      version: '2.1.0',
       instructions: [
         'Tools zum Planen und Verwalten von Social-Media-Posts via Postiz.',
-        'Für Medien-Uploads: media_paths akzeptiert lokale Pfade (/mnt/data/...), base64-Data-URLs (data:image/png;base64,...) und https-URLs.',
+        'Vor create_post get_integration_schema aufrufen; Provider-Einstellungen über channel_settings übergeben. YouTube benötigt title, type (public/private/unlisted) und genau ein MP4-Video.',
+        'Medien: öffentliche HTTPS-URLs, freigegebene lokale Serverpfade und kleine base64-Data-URLs. Große Videos per URL oder Multipart-Upload bereitstellen.',
         'Für X/Twitter-Threads: create_thread verwenden. Für alle anderen Plattformen: create_post.',
       ].join(' '),
     });
@@ -299,6 +100,13 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
     }
 
     const policyFor = id => db.getKeyChannelPolicy(keyId, id);
+    const resolveAndUploadMedia = item => uploadMedia(item, db.getPostizApiKey());
+    const preflight = posts => {
+      for (const post of posts) {
+        const ids = [post.integration.id, ...targetIds(post.settings, post.engagements)];
+        if (ids.some(id => policyFor(id) === 'blocked')) throw new Error('Post durch Policy blockiert');
+      }
+    };
     const authorize = (id, patch) => authorizePostMutation(proxy, policyFor, id, patch);
     async function requireEngagementApi() {
       const result = await proxy('GET', '/public/v1/settings/default-delay', {});
@@ -360,7 +168,8 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
       [
         'Erstellt oder plant einen Social-Media-Post auf einer oder mehreren Plattformen.',
         'Für X/Twitter-Threads stattdessen create_thread verwenden.',
-        'Medien via media_paths übergeben (base64, https-URL oder Serverpfad) — der Wrapper hostet sie automatisch.',
+        'Medien via media_paths übergeben (kleine base64-Datei, öffentliche HTTPS-URL oder freigegebener Serverpfad); MP4 unterstützt.',
+        'Vorher get_integration_schema aufrufen. YouTube: settings.title und settings.type (public/private/unlisted), genau ein MP4. type auf oberster Ebene ist der Planungsmodus.',
         'Policy-Regeln gelten: gesperrte Kanäle → 403, draft-Kanäle → Entwurfsmodus.',
       ].join(' '),
       {
@@ -368,22 +177,22 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           .describe('Konto-IDs aus list_integrations. Pro ID wird ein Post erstellt.'),
         content: z.string()
           .describe('Posttext.'),
-        channel_settings: z.array(z.object({ integration_id: z.string(), settings: providerSettings.optional(), engagements: engagementsSchema.optional() }).strict()).optional().describe('Pro ausgewähltem Kanal: Provider-Settings und X/Nostr-Engagements. target.id ist die Postiz-Kanal-ID. Delay in Minuten, -30/-60 für Random; weglassen für Workspace-Default.'),
+        channel_settings: z.array(z.object({ integration_id: z.string(), settings: providerSettings.optional(), thumbnail_source: z.string().optional(), engagements: engagementsSchema.optional() }).strict()).optional().describe('Pro ausgewähltem Kanal: Provider-Settings (YouTube title, type, tags, selfDeclaredMadeForKids), optional thumbnail_source als Bild-URL/Serverpfad und X/Nostr-Engagements. target.id ist die Postiz-Kanal-ID. Delay in Minuten, -30/-60 für Random; weglassen für Workspace-Default.'),
         type: z.enum(['now', 'schedule', 'draft']).default('now')
           .describe('"now" = sofort, "schedule" = geplant (date erforderlich), "draft" = Entwurf.'),
         post_type: z.enum(['post', 'story']).default('post')
           .describe('Nur für Instagram: "post" oder "story" (Standard: "post"). Stories unterstützen nur ein Bild.'),
         date: z.string().optional()
           .describe('ISO-8601 Datum, z.B. "2026-06-19T16:00:00.000Z". Nur bei type="schedule".'),
-        media_paths: z.array(z.string()).optional()
+        media_paths: z.array(z.string()).max(10).optional()
           .describe([
             'Mediendateien für den Post. Akzeptiert:',
             '• base64 data-URL: "data:image/png;base64,..." (von ChatGPT generierte Bilder so übergeben)',
             '• https-URL: wird heruntergeladen',
             '• Serverpfad: /mnt/data/bild.png, /home/finn/bild.png usw.',
           ].join(' ')),
-        image_urls: z.array(z.string()).optional()
-          .describe('Bereits öffentliche Bild-URLs (Legacy-Feld). Alternativ media_paths verwenden.'),
+        image_urls: z.array(z.string()).max(10).optional()
+          .describe('Bereits öffentliche Medien-URLs (Legacy-Feld). Alternativ media_paths verwenden.'),
         short_link: z.boolean().default(false).optional()
           .describe('URLs im Post als Kurzlink.'),
         tags: z.array(z.string()).default([]).optional()
@@ -428,45 +237,39 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           }) }] };
         }
 
-        let selectedTags;
-        try { selectedTags = await resolveTags(proxy, tags); }
-        catch (error) { return toolError(error); }
-
-        // Resolve media_paths → Postiz media objects {id, url}
-        let resolvedMedia = [];
-        let mediaErrors   = [];
-        const allSources  = [...(media_paths || []), ...(image_urls || [])];
-        for (const src of allSources) {
-          try {
-            const m = await resolveAndUploadMedia(src);
-            resolvedMedia.push(m);
-          } catch (e) {
-            mediaErrors.push('[' + src.slice(0, 60) + ']: ' + e.message);
-          }
-        }
-
-        const allUrls = resolvedMedia.map(m => m.url);
-        const image   = resolvedMedia.map(m => ({ id: m.id, url: m.url, path: m.url }));
-
-        const value = [{ content, image }];
-
-        // Postiz always requires a date field
+        const allSources = [...(media_paths || []), ...(image_urls || [])];
         const effectiveDate = date || new Date().toISOString();
-
-        const body = {
-          type,
-          date: effectiveDate,
-          shortLink: short_link,
-          tags: selectedTags,
-          posts: integration_ids.map(id => {
-            const provider = providers.get(id);
-            const settings = provider === 'instagram' || provider === 'instagram-standalone'
-              ? { __type: provider, post_type }
-              : { who_can_reply_post: 'everyone' };
+        let body, resolvedMedia;
+        try {
+          validateSchedule(type, date);
+          if (allSources.length > 10) throw new Error('Maximum 10 media attachments');
+          const posts = integration_ids.map(id => {
             const entry = byChannel.get(id);
-            return { integration: { id }, value, settings: { ...settings, ...entry?.settings }, ...(entry?.engagements === undefined ? {} : { engagements: entry.engagements }) };
-          }),
-        };
+            const provider = providers.get(id);
+            const settings = buildSettings(provider, entry?.settings, post_type);
+            if (provider === 'youtube' && allSources.length !== 1) throw new Error('YouTube requires exactly one MP4 video');
+            if (entry?.thumbnail_source && provider !== 'youtube') throw new Error('thumbnail_source is currently supported for YouTube only');
+            return { integration: { id }, settings, ...(entry?.engagements === undefined ? {} : { engagements: entry.engagements }) };
+          });
+          preflight(posts);
+          const selectedTags = await resolveTags(proxy, tags);
+          resolvedMedia = [];
+          for (const source of allSources) resolvedMedia.push(await resolveAndUploadMedia(source));
+          const image = resolvedMedia.map(({ id, url, path }) => ({ id, url, path }));
+          for (const post of posts) {
+            const provider = providers.get(post.integration.id);
+            validateMedia(provider, resolvedMedia);
+            const thumbnail = byChannel.get(post.integration.id)?.thumbnail_source;
+            if (thumbnail) {
+              const media = await resolveAndUploadMedia(thumbnail);
+              if (!['image/jpeg', 'image/png'].includes(media.mime)) throw new Error('YouTube thumbnail must be JPEG or PNG');
+              post.settings.thumbnail = { id: media.id, path: media.path };
+            }
+            post.value = [{ content, image }];
+          }
+          body = { type, date: effectiveDate, shortLink: short_link, tags: selectedTags, posts };
+        } catch (error) { return toolError(error); }
+        const allUrls = resolvedMedia.map(m => m.url);
 
         const policyResult = applyPolicy(body, '/public/v1/posts', keyId);
         if (policyResult.blocked) {
@@ -488,7 +291,6 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
             error: 'Postiz returned HTTP ' + r.status,
             postiz_response: r.body,
           };
-          if (mediaErrors.length > 0) errResult.media_warnings = mediaErrors;
           return { isError: true, content: [{ type: 'text', text: JSON.stringify(errResult, null, 2) }] };
         }
 
@@ -499,7 +301,6 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
         });
         const result = formatScheduleResponse(r.body, effectiveDate, integMap);
         result.effective_type = policyResult.body.type;
-        if (mediaErrors.length > 0) result.media_warnings = mediaErrors;
 
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
       }
@@ -539,7 +340,11 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
       },
       async ({ integration_id, type = 'now', date, posts, short_link = false, tags = [], settings, engagements }) => {
 
-        try { await requireEngagementApi(); } catch (error) { return toolError(error); }
+        try {
+          validateSchedule(type, date);
+          preflight([{ integration: { id: integration_id }, settings, engagements }]);
+          await requireEngagementApi();
+        } catch (error) { return toolError(error); }
 
         let selectedTags;
         try { selectedTags = await resolveTags(proxy, tags); }
@@ -547,7 +352,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
 
         // Resolve all media for all thread posts
         const value = [];
-        const allMediaErrors = [];
+        
 
         for (const post of posts) {
           let image = [];
@@ -557,7 +362,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
               const m = await resolveAndUploadMedia(src);
               image.push({ id: m.id, url: m.url, path: m.url });
             } catch (e) {
-              allMediaErrors.push('[' + src.slice(0, 60) + ']: ' + e.message);
+              return toolError(e);
             }
           }
           value.push({ content: post.content, image, ...(post.delay_minutes === undefined ? {} : { delay: post.delay_minutes }) });
@@ -599,7 +404,6 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
             error: 'Postiz returned HTTP ' + r.status,
             postiz_response: r.body,
           };
-          if (allMediaErrors.length > 0) errResult.media_warnings = allMediaErrors;
           return { isError: true, content: [{ type: 'text', text: JSON.stringify(errResult, null, 2) }] };
         }
 
@@ -615,7 +419,6 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
             post_id: firstPost.postId || firstPost.id || null,
           },
         };
-        if (allMediaErrors.length > 0) result.media_warnings = allMediaErrors;
 
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
       }
