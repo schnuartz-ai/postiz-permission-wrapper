@@ -1,5 +1,6 @@
 'use strict';
 const { trackPostMutation } = require('./post-tracking');
+const { validatePeriod, publicSummary, channelSummary } = require('./analytics');
 const { McpServer }                     = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { z }                             = require('zod');
@@ -534,110 +535,36 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
       }
     );
 
-    // ── get_analytics_summary ─────────────────────────────────────────────────
+    // ── Analytics ────────────────────────────────────────────────────────────
+    async function readAnalytics(startDate, endDate, defaultDays, summarize) {
+      try {
+        const now = Date.now(), day = 86400000;
+        const period = validatePeriod(startDate || new Date(now - defaultDays * day).toISOString(),
+          endDate || new Date(now + day).toISOString(), 'publishDate');
+        const qs = new URLSearchParams({ startDate: period.start, endDate: period.end, view: 'analytics' });
+        const r = await proxy('GET', `/public/v1/posts?${qs}`, {});
+        if (r.status < 200 || r.status >= 300) return toolResult(r);
+        if (!Array.isArray(r.body?.posts)) throw new Error('Invalid Postiz analytics response');
+        return { content: [{ type: 'text', text: JSON.stringify(summarize(r.body.posts, period), null, 2) }] };
+      } catch (error) { return toolError(error); }
+    }
+
+    const analyticsDates = {
+      start_date: z.string().optional().describe('ISO-8601 Startdatum.'),
+      end_date: z.string().optional().describe('ISO-8601 Enddatum (exklusiv). Standard: morgen.'),
+    };
     server.tool(
       'get_analytics_summary',
-      'Liefert eine aggregierte Übersicht über Posts im Zeitraum: Gesamt, nach Status, Plattform, Account, Tag. Standard: letzte 30 Tage.',
-      {
-        start_date: z.string().optional().describe('ISO-8601 Startdatum. Standard: -30 Tage.'),
-        end_date:   z.string().optional().describe('ISO-8601 Enddatum. Standard: morgen.'),
-      },
-      async ({ start_date, end_date }) => {
-        const now = new Date();
-        const sd  = start_date || new Date(now.getTime() - 30 * 86400 * 1000).toISOString();
-        const ed  = end_date   || new Date(now.getTime() +      86400 * 1000).toISOString();
-
-        const qs = new URLSearchParams({ startDate: sd, endDate: ed });
-        const r = await proxy('GET', `/public/v1/posts?${qs}`, {});
-        if (r.status < 200 || r.status >= 300 || !Array.isArray(r.body?.posts)) return toolResult(r);
-        const allPosts = require('./analytics').selectPosts(r.body.posts, sd, ed, 'publishDate');
-
-        const byState = {}, byPlatform = {}, byAccount = {}, byDay = {};
-        for (const post of allPosts) {
-          const state    = post.state || 'UNKNOWN';
-          const platform = post.integration?.providerIdentifier || 'unknown';
-          const accId    = post.integration?.id;
-          const accName  = post.integration?.name || accId || 'Unknown';
-
-          byState[state] = (byState[state] || 0) + 1;
-
-          if (!byPlatform[platform]) byPlatform[platform] = { platform, total: 0, published: 0, errors: 0, draft: 0, queue: 0 };
-          byPlatform[platform].total++;
-          if      (state === 'PUBLISHED') byPlatform[platform].published++;
-          else if (state === 'ERROR')     byPlatform[platform].errors++;
-          else if (state === 'DRAFT')     byPlatform[platform].draft++;
-          else if (state === 'QUEUE')     byPlatform[platform].queue++;
-
-          if (accId) {
-            if (!byAccount[accId]) byAccount[accId] = { id: accId, name: accName, platform, total: 0, published: 0, errors: 0 };
-            byAccount[accId].total++;
-            if      (state === 'PUBLISHED') byAccount[accId].published++;
-            else if (state === 'ERROR')     byAccount[accId].errors++;
-          }
-
-          const day = (post.publishDate || '').slice(0, 10);
-          if (day) byDay[day] = (byDay[day] || 0) + 1;
-        }
-
-        return { content: [{ type: 'text', text: JSON.stringify({
-          period:      { start: sd, end: ed },
-          total:       allPosts.length,
-          by_state:    byState,
-          by_platform: Object.values(byPlatform).sort((a, b) => b.total - a.total),
-          by_account:  Object.values(byAccount).sort((a, b) => b.total - a.total),
-          by_day:      Object.entries(byDay).sort(([a], [b]) => a.localeCompare(b)).map(([date, count]) => ({ date, count })),
-        }, null, 2) }] };
-      }
+      'Aggregierte Übersicht nach Status, Plattform, Account und Tag. Standard: letzte 30 Tage.',
+      analyticsDates,
+      ({ start_date, end_date }) => readAnalytics(start_date, end_date, 30, publicSummary)
     );
-
-    // ── get_channel_analytics ─────────────────────────────────────────────────
     server.tool(
       'get_channel_analytics',
-      'Zeigt detaillierte Statistiken pro Kanal: Posts, Erfolgsrate, letzte Aktivität. Standard: letzte 90 Tage.',
-      {
-        start_date:     z.string().optional().describe('ISO-8601 Startdatum. Standard: -90 Tage.'),
-        end_date:       z.string().optional().describe('ISO-8601 Enddatum. Standard: morgen.'),
-        integration_id: z.string().optional().describe('Nur diesen Account anzeigen.'),
-      },
-      async ({ start_date, end_date, integration_id }) => {
-        const now = new Date();
-        const sd  = start_date || new Date(now.getTime() - 90 * 86400 * 1000).toISOString();
-        const ed  = end_date   || new Date(now.getTime() +      86400 * 1000).toISOString();
-
-        const qs = new URLSearchParams({ startDate: sd, endDate: ed });
-        const r = await proxy('GET', `/public/v1/posts?${qs}`, {});
-        if (r.status < 200 || r.status >= 300 || !Array.isArray(r.body?.posts)) return toolResult(r);
-        const allPosts = require('./analytics').selectPosts(r.body.posts, sd, ed, 'publishDate');
-
-        const accounts = {};
-        for (const post of allPosts) {
-          const accId = post.integration?.id;
-          if (!accId || (integration_id && accId !== integration_id)) continue;
-          if (!accounts[accId]) {
-            accounts[accId] = {
-              id: accId, name: post.integration?.name || accId,
-              platform: post.integration?.providerIdentifier || 'unknown',
-              total: 0, published: 0, errors: 0, draft: 0, queue: 0,
-              last_post: null, published_urls: [],
-            };
-          }
-          const acc = accounts[accId], state = post.state || 'UNKNOWN';
-          acc.total++;
-          if      (state === 'PUBLISHED') { acc.published++; if (post.publishDate && (!acc.last_post || post.publishDate > acc.last_post)) acc.last_post = post.publishDate; if (post.releaseURL) acc.published_urls.push(post.releaseURL); }
-          else if (state === 'ERROR')     acc.errors++;
-          else if (state === 'DRAFT')     acc.draft++;
-          else if (state === 'QUEUE')     acc.queue++;
-        }
-
-        return { content: [{ type: 'text', text: JSON.stringify({
-          period: { start: sd, end: ed },
-          channels: Object.values(accounts).sort((a, b) => b.total - a.total).map(acc => ({
-            ...acc,
-            success_rate:   acc.total > 0 ? Math.round(acc.published / acc.total * 100) + '%' : 'n/a',
-            published_urls: acc.published_urls.slice(-5),
-          })),
-        }, null, 2) }] };
-      }
+      'Statistiken pro Kanal: Posts, Veröffentlichungsanteil, letzte Aktivität. Standard: letzte 90 Tage.',
+      { ...analyticsDates, integration_id: z.string().optional().describe('Nur diesen Account anzeigen.') },
+      ({ start_date, end_date, integration_id }) => readAnalytics(start_date, end_date, 90,
+        (posts, period) => channelSummary(posts, period, integration_id))
     );
 
     return server;

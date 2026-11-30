@@ -1135,7 +1135,7 @@ document.getElementById('changePwForm').addEventListener('submit', async (e) => 
 
 // ── Analytics ─────────────────────────────────────────────────────────────
 const ANALYTICS_DAY = 86400000;
-let analyticsRangeDays = 30, analyticsSequence = 0, analyticsRows = [], analyticsSelectedAgent = null, analyticsPeriodDays = 30;
+let analyticsRangeDays = 30, analyticsSequence = 0, analyticsRows = [], analyticsSelectedAgent = null, analyticsPeriodDays = 30, analyticsRequest;
 const sourceColors = { agent: '#6366f1', web: '#a1a1aa', api: '#d97706', unknown: '#475569' };
 const sourceLabels = { agent: 'Agents', web: 'Manuell / Web', api: 'API / CLI – nicht zugeordnet', unknown: 'Unbekannt / Sonstige' };
 function analyticsPreset(days, future = false) {
@@ -1178,10 +1178,11 @@ const PLAT_COLORS = {
   telegram: '#2aabee',
 };
 
-function platColor(p) { return PLAT_COLORS[p] || '#4b5563'; }
+function platColor(p) { return Object.hasOwn(PLAT_COLORS, p) ? PLAT_COLORS[p] : '#4b5563'; }
 
 async function loadAnalytics() {
   const sequence = ++analyticsSequence;
+  analyticsRequest?.abort();
   if (!document.getElementById('analyticsStart').value) analyticsPreset(analyticsRangeDays);
   const startTime = Date.parse(document.getElementById('analyticsStart').value);
   const endTime = Date.parse(document.getElementById('analyticsEnd').value) + ANALYTICS_DAY;
@@ -1191,6 +1192,7 @@ async function loadAnalytics() {
   }
   const start = new Date(startTime).toISOString(), end = new Date(endTime).toISOString();
   const basis = document.getElementById('analyticsBasis').value;
+  analyticsRequest = new AbortController();
   note.textContent = 'Lade…';
   for (const id of ['analyticsSources','analyticsLeaderboard','analyticsAgents','analyticsAgentSelect','analyticsAgentDetail']) document.getElementById(id).textContent = '';
 
@@ -1203,7 +1205,7 @@ async function loadAnalytics() {
   document.getElementById('analyticsAccounts').innerHTML  = '<tr><td colspan="5" class="py-4 text-center text-gray-600">Lade…</td></tr>';
 
   try {
-    const res  = await fetch(`${BASE}/admin/api/analytics/summary?start_date=${encodeURIComponent(start)}&end_date=${encodeURIComponent(end)}&basis=${encodeURIComponent(basis)}`);
+    const res  = await fetch(`${BASE}/admin/api/analytics/summary?start_date=${encodeURIComponent(start)}&end_date=${encodeURIComponent(end)}&basis=${encodeURIComponent(basis)}`, { signal: analyticsRequest.signal });
     const data = await res.json();
     if (sequence !== analyticsSequence) return;
     if (!res.ok) throw new Error(data.error || 'Fehler beim Laden');

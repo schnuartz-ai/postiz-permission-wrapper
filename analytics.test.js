@@ -55,3 +55,21 @@ test('initial scheduling and inactive keys are independent of current post state
   assert.equal(a.queue,0);
   assert.equal(data.by_agent.find(a=>a.id==='idle').total,0);
 });
+
+test('MCP reuses aggregates without exposing agent metadata and retains channel details', () => {
+  const { publicSummary, channelSummary } = require('./analytics');
+  const calendar = validatePeriod('2026-11-01','2026-12-01','publishDate');
+  const a = {...post('a','API','PUBLISHED'), publishDate:'2026-11-03T00:00:00Z', releaseURL:'https://example.com/a'};
+  const b = {...post('b','WEB','QUEUE'), publishDate:'2026-11-04T00:00:00Z'};
+  const summary = publicSummary([a,a,b],calendar);
+  assert.equal(summary.total,2);
+  assert.equal(summary.by_account[0].queue,1);
+  assert.equal(summary.by_agent,undefined);
+  assert.equal(summary.by_source,undefined);
+  assert.deepEqual(summary.by_day,[{date:'2026-11-03',count:1},{date:'2026-11-04',count:1}]);
+  const details = channelSummary([a,b],calendar,'channel').channels[0];
+  assert.equal(details.last_post,a.publishDate);
+  assert.deepEqual(details.published_urls,[a.releaseURL]);
+  assert.equal(details.success_rate,'50%');
+  assert.equal(channelSummary([a,b],calendar,'missing').channels.length,0);
+});

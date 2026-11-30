@@ -281,14 +281,14 @@ router.get('/api/analytics/summary', requireAdmin, async (req, res) => {
   } catch (error) { return res.status(400).json({ error: error.message }); }
 
   try {
-    const qs = new URLSearchParams({ startDate: period.start, endDate: period.end });
+    const qs = new URLSearchParams({ startDate: period.start, endDate: period.end, view: 'analytics' });
     if (period.basis === 'createdAt') qs.set('dateField', 'createdAt');
     const data = await fetchFromPostiz(`${API_PREFIX}/public/v1/posts?${qs}`, postizKey);
     if (!Array.isArray(data.posts)) throw new Error('Ungültige Postiz-Antwort.');
     if (period.basis === 'createdAt' && data.dateField !== 'createdAt') {
       return res.status(409).json({ error: 'Erstellungsansicht benötigt das Postiz-Analytics-Update. Bitte vorerst Kalenderansicht verwenden.' });
     }
-    const tracking = db.getPostAnalytics(Date.parse(period.start), Date.parse(period.end));
+    const tracking = db.getPostAnalytics(Date.parse(period.start), Date.parse(period.end), data.posts.map(p => p.id));
     res.json(aggregate(data.posts, period, tracking));
   } catch (err) {
     console.error('[admin] analytics error:', err.message);

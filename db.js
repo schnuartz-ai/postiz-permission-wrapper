@@ -291,11 +291,14 @@ function recordPostActivity({ keyId, agentName, timestamp, action, outcome, coun
   })();
 }
 
-function getPostAnalytics(start, end) {
+function getPostAnalytics(start, end, postIds) {
   const database = getDb();
   return database.transaction(() => ({
     // Retain attribution even if a post has been rescheduled outside its creation window.
-    attribution: database.prepare('SELECT post_id, key_id, agent_name FROM post_attribution').all(),
+    attribution: postIds.length ? database.prepare(`
+      SELECT post_id, key_id, agent_name FROM post_attribution
+      WHERE post_id IN (SELECT value FROM json_each(?))
+    `).all(JSON.stringify([...new Set(postIds)])) : [],
     agents: database.prepare('SELECT id, name FROM api_keys').all(),
     activities: database.prepare(`
       SELECT key_id, agent_name, action, outcome, SUM(count) AS count, COUNT(*) AS requests
