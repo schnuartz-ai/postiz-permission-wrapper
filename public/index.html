@@ -374,11 +374,12 @@
   <section id="tab-analytics" class="tab-panel hidden">
 
     <!-- Range selector -->
-    <div class="flex items-center gap-3 mb-5">
-      <span class="text-xs text-gray-500 uppercase tracking-wide">Zeitraum:</span>
-      <div class="flex gap-1">
-        <button class="analytics-range-btn text-xs px-3 py-1.5 rounded-lg bg-indigo-600 text-white" data-days="7">7 Tage</button>
-        <button class="analytics-range-btn text-xs px-3 py-1.5 rounded-lg bg-gray-800 text-gray-300 hover:bg-gray-700" data-days="30">30 Tage</button>
+    <div class="flex flex-wrap items-center gap-3 mb-5">
+      <span class="text-xs text-gray-500 uppercase tracking-wide">Zeitraum (UTC):</span>
+      <div class="flex flex-wrap gap-1">
+        <button class="analytics-range-btn text-xs px-3 py-1.5 rounded-lg bg-gray-800 text-gray-300 hover:bg-gray-700" data-days="1">Heute</button>
+        <button class="analytics-range-btn text-xs px-3 py-1.5 rounded-lg bg-gray-800 text-gray-300 hover:bg-gray-700" data-days="7">7 Tage</button>
+        <button class="analytics-range-btn text-xs px-3 py-1.5 rounded-lg bg-indigo-600 text-white" data-days="30">30 Tage</button>
         <button class="analytics-range-btn text-xs px-3 py-1.5 rounded-lg bg-gray-800 text-gray-300 hover:bg-gray-700" data-days="90">90 Tage</button>
         <button class="analytics-range-btn text-xs px-3 py-1.5 rounded-lg bg-gray-800 text-gray-300 hover:bg-gray-700" data-days="365">12 Monate</button>
       </div>
@@ -388,8 +389,26 @@
       </button>
     </div>
 
+    <div class="flex flex-wrap items-center gap-3 mb-4 text-xs">
+      <label class="text-gray-400">Ansicht
+        <select id="analyticsBasis" class="bg-gray-800 text-white rounded-lg p-2 ml-1">
+          <option value="createdAt">Erstellungsdatum</option>
+          <option value="publishDate">Veröffentlichungskalender</option>
+        </select>
+      </label>
+      <label class="text-gray-400">Von <input id="analyticsStart" type="date" class="bg-gray-800 text-white rounded-lg p-2"></label>
+      <label class="text-gray-400">Bis <input id="analyticsEnd" type="date" class="bg-gray-800 text-white rounded-lg p-2"></label>
+      <button id="applyAnalyticsRange" class="bg-gray-800 hover:bg-gray-700 text-white rounded-lg p-2">Anwenden</button>
+      <button id="analyticsFuture" class="bg-gray-800 hover:bg-gray-700 text-white rounded-lg p-2">Nächste 30 Tage</button>
+    </div>
+    <p id="analyticsNote" class="text-xs text-gray-400 mb-4" role="status"></p>
+
     <!-- Summary cards -->
-    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5" id="analyticsCards">
+    <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-5" id="analyticsCards">
+      <div class="bg-gray-900 border border-gray-800 rounded-xl p-4 text-center">
+        <div class="text-2xl font-bold text-white" id="stat-total">–</div>
+        <div class="text-xs text-gray-500 mt-1" id="stat-total-label">Gesamt</div>
+      </div>
       <div class="bg-gray-900 border border-gray-800 rounded-xl p-4 text-center">
         <div class="text-2xl font-bold text-green-400" id="stat-published">–</div>
         <div class="text-xs text-gray-500 mt-1">Veröffentlicht</div>
@@ -408,9 +427,32 @@
       </div>
     </div>
 
+    <div class="bg-gray-900 border border-gray-800 rounded-xl p-4 mb-5">
+      <p class="text-xs text-gray-500 font-semibold uppercase tracking-wide mb-3">Agents vs. manuell</p>
+      <div id="analyticsSources" class="space-y-3 text-sm"></div>
+      <p class="text-xs text-gray-500 mt-3">Web = über Postiz erstellt; API/CLI ohne Zuordnung und unbekannte Herkunft bleiben separat. Historische Agent-Posts werden nicht geraten.</p>
+    </div>
+    <div class="bg-gray-900 border border-gray-800 rounded-xl p-4 mb-5">
+      <p class="text-xs text-gray-500 font-semibold uppercase tracking-wide mb-3">Agent Leaderboard</p>
+      <div id="analyticsLeaderboard" class="space-y-2 mb-4"></div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-xs whitespace-nowrap">
+          <thead><tr class="text-gray-400 border-b border-gray-800">
+            <th class="text-left p-2">Agent / Herkunft</th><th class="text-right p-2">Gesamt</th><th class="text-right p-2">Live</th><th class="text-right p-2">Geplant</th><th class="text-right p-2">Entwurf</th><th class="text-right p-2">Fehler</th><th class="text-right p-2">Live-Anteil</th>
+          </tr></thead>
+          <tbody id="analyticsAgents"></tbody>
+        </table>
+      </div>
+      <label class="block text-xs text-gray-400 mt-4">Agent-Details
+        <select id="analyticsAgentSelect" class="bg-gray-800 text-white rounded-lg p-2 ml-2 max-w-full"></select>
+      </label>
+      <div id="analyticsAgentDetail" class="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3"></div>
+      <p class="text-xs text-gray-500 mt-3">Aktionen zählen nach Zeitpunkt der API-Aktion, unabhängig vom Kalenderdatum. Nur bestätigte Post-IDs zählen als erstellt. Löschungen und Bearbeitungen zählen bestätigte Anfragen; Policy-Blockierungen beziehen sich auf Erstellung. Gelöschte Posts fehlen im aktuellen Postiz-Bestand.</p>
+    </div>
+
     <!-- Activity sparkline -->
     <div class="bg-gray-900 border border-gray-800 rounded-xl p-4 mb-5">
-      <p class="text-xs text-gray-500 font-semibold uppercase tracking-wide mb-3">Posts pro Tag</p>
+      <p class="text-xs text-gray-500 font-semibold uppercase tracking-wide mb-3">Posts pro Tag – nach Herkunft</p>
       <div id="analyticsSparkline" class="flex items-end gap-0.5 h-16 overflow-x-auto">
         <span class="text-xs text-gray-600">Lade…</span>
       </div>
@@ -514,6 +556,8 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
     if (btn.dataset.tab === 'channels')  loadChannels();
     if (btn.dataset.tab === 'activity')  loadActivity();
     if (btn.dataset.tab === 'settings')  renderKeyDetails();
+    document.querySelector('main').classList.toggle('max-w-3xl', btn.dataset.tab !== 'analytics');
+    document.querySelector('main').classList.toggle('max-w-7xl', btn.dataset.tab === 'analytics');
     if (btn.dataset.tab === 'analytics') loadAnalytics();
   });
 });
@@ -1090,7 +1134,41 @@ document.getElementById('changePwForm').addEventListener('submit', async (e) => 
 });
 
 // ── Analytics ─────────────────────────────────────────────────────────────
-let analyticsRangeDays = 7;
+const ANALYTICS_DAY = 86400000;
+let analyticsRangeDays = 30, analyticsSequence = 0, analyticsRows = [], analyticsSelectedAgent = null, analyticsPeriodDays = 30, analyticsRequest;
+const sourceColors = { agent: '#6366f1', web: '#a1a1aa', api: '#d97706', unknown: '#475569' };
+const sourceLabels = { agent: 'Agents', web: 'Manuell / Web', api: 'API / CLI – nicht zugeordnet', unknown: 'Unbekannt / Sonstige' };
+function analyticsPreset(days, future = false) {
+  const today = new Date().toISOString().slice(0, 10);
+  const time = Date.parse(today);
+  document.getElementById('analyticsStart').value = new Date(time + (future ? 0 : 1 - days) * ANALYTICS_DAY).toISOString().slice(0, 10);
+  document.getElementById('analyticsEnd').value = new Date(time + (future ? days - 1 : 0) * ANALYTICS_DAY).toISOString().slice(0, 10);
+}
+function renderAgentDetail() {
+  const row = analyticsRows[Number(document.getElementById('analyticsAgentSelect').value)];
+  const detail = document.getElementById('analyticsAgentDetail');
+  if (!row) { detail.textContent = 'Keine Agent-Aktivitäten in diesem Zeitraum.'; return; }
+  analyticsSelectedAgent = row.id;
+  const values = [['Bestätigt erstellt', row.created], ['Direkt terminiert', row.initially_scheduled], ['Als Entwurf angelegt', row.initially_draft], ['Sofort beauftragt', row.initially_now], ['Erstellt / Tag', (row.created / analyticsPeriodDays).toFixed(1)], ['Verschoben', row.rescheduled], ['Löschaktionen', row.deleted], ['Bearbeitungsaktionen', row.edited], ['Fehlgeschlagene Anfragen', row.failed], ['Unbestätigte Anfragen', row.uncertain], ['Policy blockiert', row.blocked], ['Live-Anteil', row.total ? Math.round(row.published / row.total * 100) + '%' : '–']];
+  detail.innerHTML = values.map(([label, value]) => `<div class="bg-gray-800 rounded-lg p-3"><div class="text-lg font-semibold text-white">${esc(value)}</div><div class="text-xs text-gray-400">${esc(label)}</div></div>`).join('');
+}
+function renderSources(data) {
+  const sources = data.by_source || {};
+  const root = document.getElementById('analyticsSources');
+  root.innerHTML = '<div class="flex rounded-full overflow-hidden h-3 bg-gray-800">' + Object.keys(sourceLabels).map(k => `<div style="background:${sourceColors[k]};width:${data.total ? (sources[k] || 0) / data.total * 100 : 0}%"></div>`).join('') + '</div>' +
+    Object.keys(sourceLabels).map(k => `<div class="flex items-center gap-2"><span class="w-2 h-2 rounded-full" style="background:${sourceColors[k]}"></span><span class="flex-1 text-gray-300">${sourceLabels[k]}</span><span>${sources[k] || 0} · ${data.total ? Math.round((sources[k] || 0) / data.total * 100) : 0}%</span></div>`).join('');
+  const all = data.by_agent || [];
+  const max = all.reduce((n,a) => Math.max(n,a.total),1);
+  document.getElementById('analyticsLeaderboard').innerHTML = all.filter(a => a.total > 0).map(a => `<div class="flex gap-2 items-center text-xs"><span class="w-36 truncate" title="${esc(a.name)}">${esc(a.name)}</span><div class="flex-1 bg-gray-800 h-2 rounded-full overflow-hidden"><div class="h-2" style="background:${sourceColors[a.source]};width:${a.total / max * 100}%"></div></div><span class="w-12 text-right">${a.total}</span></div>`).join('') || '<span class="text-gray-500 text-xs">Keine Posts.</span>';
+  document.getElementById('analyticsAgents').innerHTML = all.map(a => `<tr class="border-t border-gray-800"><td class="p-2">${esc(a.name)}</td>${[a.total,a.published,a.queue,a.draft,a.errors,a.total ? Math.round(a.published / a.total * 100) + '%' : '–'].map(v => `<td class="p-2 text-right">${esc(v)}</td>`).join('')}</tr>`).join('');
+  const select = document.getElementById('analyticsAgentSelect');
+  const previous = analyticsSelectedAgent;
+  analyticsRows = all.filter(a => a.source === 'agent');
+  select.innerHTML = analyticsRows.map((a,i) => `<option value="${i}">${esc(a.name)}</option>`).join('');
+  const index = analyticsRows.findIndex(a => a.id === previous);
+  if (index >= 0) select.value = String(index);
+  renderAgentDetail();
+}
 
 const PLAT_COLORS = {
   x: '#000', twitter: '#1d9bf0', linkedin: '#0077b5', 'linkedin-page': '#0077b5',
@@ -1100,15 +1178,26 @@ const PLAT_COLORS = {
   telegram: '#2aabee',
 };
 
-function platColor(p) { return PLAT_COLORS[p] || '#4b5563'; }
+function platColor(p) { return Object.hasOwn(PLAT_COLORS, p) ? PLAT_COLORS[p] : '#4b5563'; }
 
 async function loadAnalytics() {
-  const now   = new Date();
-  const start = new Date(now.getTime() - analyticsRangeDays * 86400 * 1000).toISOString();
-  const end   = new Date(now.getTime() +                      86400 * 1000).toISOString();
+  const sequence = ++analyticsSequence;
+  analyticsRequest?.abort();
+  if (!document.getElementById('analyticsStart').value) analyticsPreset(analyticsRangeDays);
+  const startTime = Date.parse(document.getElementById('analyticsStart').value);
+  const endTime = Date.parse(document.getElementById('analyticsEnd').value) + ANALYTICS_DAY;
+  const note = document.getElementById('analyticsNote');
+  if (!Number.isFinite(startTime) || !Number.isFinite(endTime) || endTime <= startTime || endTime - startTime > 366 * ANALYTICS_DAY) {
+    note.textContent = 'Bitte einen gültigen Zeitraum bis 366 Tage wählen.'; return;
+  }
+  const start = new Date(startTime).toISOString(), end = new Date(endTime).toISOString();
+  const basis = document.getElementById('analyticsBasis').value;
+  analyticsRequest = new AbortController();
+  note.textContent = 'Lade…';
+  for (const id of ['analyticsSources','analyticsLeaderboard','analyticsAgents','analyticsAgentSelect','analyticsAgentDetail']) document.getElementById(id).textContent = '';
 
   // Reset UI
-  ['stat-published','stat-errors','stat-draft','stat-queue'].forEach(id => {
+  ['stat-total','stat-published','stat-errors','stat-draft','stat-queue'].forEach(id => {
     document.getElementById(id).textContent = '…';
   });
   document.getElementById('analyticsSparkline').innerHTML = '<span class="text-xs text-gray-600">Lade…</span>';
@@ -1116,9 +1205,15 @@ async function loadAnalytics() {
   document.getElementById('analyticsAccounts').innerHTML  = '<tr><td colspan="5" class="py-4 text-center text-gray-600">Lade…</td></tr>';
 
   try {
-    const res  = await fetch(`${BASE}/admin/api/analytics/summary?start_date=${encodeURIComponent(start)}&end_date=${encodeURIComponent(end)}`);
+    const res  = await fetch(`${BASE}/admin/api/analytics/summary?start_date=${encodeURIComponent(start)}&end_date=${encodeURIComponent(end)}&basis=${encodeURIComponent(basis)}`, { signal: analyticsRequest.signal });
     const data = await res.json();
+    if (sequence !== analyticsSequence) return;
     if (!res.ok) throw new Error(data.error || 'Fehler beim Laden');
+    note.textContent = basis === 'createdAt' ? 'Erstellt im Zeitraum · aktueller Status · je Kanal ein Root-Post, ohne gelöschte Posts.' : 'Kalendertermine im Zeitraum · wiederkehrende Termine zählen einzeln.';
+    document.getElementById('stat-total-label').textContent = basis === 'createdAt' ? 'Erstellt' : 'Kalendertermine';
+    document.getElementById('stat-total').textContent = data.total;
+    analyticsPeriodDays = (endTime - startTime) / ANALYTICS_DAY;
+    renderSources(data);
 
     const s = data.by_state || {};
     document.getElementById('stat-published').textContent = s.PUBLISHED || 0;
@@ -1127,17 +1222,20 @@ async function loadAnalytics() {
     document.getElementById('stat-queue').textContent     = s.QUEUE     || 0;
 
     // Sparkline
-    const days = data.by_day || [];
+    const dayMap = new Map((data.by_day || []).map(d => [d.date, d]));
+    const days = Array.from({length: (endTime - startTime) / ANALYTICS_DAY}, (_,i) => {
+      const date = new Date(startTime + i * ANALYTICS_DAY).toISOString().slice(0,10);
+      return dayMap.get(date) || { date, count: 0 };
+    });
     const spark = document.getElementById('analyticsSparkline');
-    if (days.length === 0) {
+    if (!data.total) {
       spark.innerHTML = '<span class="text-xs text-gray-600">Keine Posts in diesem Zeitraum.</span>';
     } else {
       const maxCount = Math.max(...days.map(d => d.count), 1);
       spark.innerHTML = days.map(d => {
-        const h = Math.max(4, Math.round((d.count / maxCount) * 56));
-        return `<div class="flex flex-col items-center gap-0.5 min-w-[6px]" title="${esc(d.date)}: ${d.count} Posts">
-          <div class="bg-indigo-500 rounded-sm w-1.5" style="height:${h}px"></div>
-        </div>`;
+        const h = Math.round(d.count / maxCount * 56);
+        const tip = [d.date, ...Object.keys(sourceLabels).map(k => sourceLabels[k] + ': ' + (d[k] || 0))].join(' · ');
+        return `<div class="flex flex-col-reverse min-w-[5px] flex-1 rounded-sm overflow-hidden" style="height:${h || 1}px" title="${esc(tip)}">${Object.keys(sourceLabels).map(k => `<div style="background:${sourceColors[k]};height:${d.count ? (d[k] || 0) / d.count * 100 : 0}%"></div>`).join('')}</div>`;
       }).join('');
     }
 
@@ -1184,6 +1282,8 @@ async function loadAnalytics() {
         }).join('');
 
   } catch (err) {
+    if (sequence !== analyticsSequence) return;
+    note.textContent = err.message;
     showToast('Analytics-Fehler: ' + err.message, true);
   }
 }
@@ -1196,9 +1296,22 @@ document.querySelectorAll('.analytics-range-btn').forEach(btn => {
     });
     btn.className = 'analytics-range-btn text-xs px-3 py-1.5 rounded-lg bg-indigo-600 text-white';
     analyticsRangeDays = parseInt(btn.dataset.days, 10);
+    analyticsPreset(analyticsRangeDays);
     loadAnalytics();
   });
 });
+
+document.getElementById('analyticsBasis').addEventListener('change', loadAnalytics);
+document.getElementById('applyAnalyticsRange').addEventListener('click', () => {
+  document.querySelectorAll('.analytics-range-btn').forEach(b => b.className = 'analytics-range-btn text-xs px-3 py-1.5 rounded-lg bg-gray-800 text-gray-300 hover:bg-gray-700');
+  loadAnalytics();
+});
+document.getElementById('analyticsFuture').addEventListener('click', () => {
+  document.getElementById('analyticsBasis').value = 'publishDate';
+  analyticsPreset(30, true);
+  document.getElementById('applyAnalyticsRange').click();
+});
+document.getElementById('analyticsAgentSelect').addEventListener('change', renderAgentDetail);
 
 // ── Listeners ─────────────────────────────────────────────────────────────
 document.getElementById('refreshChannels').addEventListener('click', loadChannels);

@@ -7,6 +7,7 @@ const https        = require('https');
 const path         = require('path');
 const db           = require('./db');
 const { applyPolicy }    = require('./policy');
+const { trackPostMutation } = require('./post-tracking');
 const { assertNewPosts, authorizePostMutation, authorizeMoves } = require('./mutation-policy');
 const adminRoutes        = require('./admin-routes');
 const { mountMcpRoutes } = require('./mcp-server');
@@ -157,7 +158,8 @@ async function bootstrap() {
           blockedChannels: result.blockedChannels || [],
         });
       }
-      const upstream = await proxyToPostiz('POST', API_PREFIX + '/public/v1/posts', result.body, postizKey);
+      const upstream = await trackPostMutation(db, req.apiKeyId, 'POST', '/public/v1/posts', result.body,
+        () => proxyToPostiz('POST', API_PREFIX + '/public/v1/posts', result.body, postizKey));
       res.status(upstream.status).json(upstream.body);
     } catch (err) {
       console.error('[proxy] POST /public/v1/posts error:', err.message);
@@ -192,7 +194,8 @@ async function bootstrap() {
           }
         } catch (error) { return res.status(403).json({ error: error.message }); }
       }
-      const upstream = await proxyToPostiz(req.method, API_PREFIX + req.url, req.body, postizKey);
+      const upstream = await trackPostMutation(db, req.apiKeyId, req.method, req.path, req.body,
+        () => proxyToPostiz(req.method, API_PREFIX + req.url, req.body, postizKey));
       res.status(upstream.status).json(upstream.body);
     } catch (err) {
       console.error('[proxy] ' + req.method + ' ' + req.path + ' error:', err.message);
