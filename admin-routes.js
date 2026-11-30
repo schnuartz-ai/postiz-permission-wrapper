@@ -6,6 +6,8 @@ const path     = require('path');
 const db       = require('./db');
 const { validatePeriod, aggregate } = require('./analytics');
 
+const updates  = require('./admin-updates');
+
 const router = express.Router();
 
 const POSTIZ_BASE_URL = process.env.POSTIZ_BASE_URL || 'http://localhost:4007';
@@ -48,6 +50,30 @@ router.post('/login', express.json(), express.urlencoded({ extended: false }), a
 
 router.post('/logout', (req, res) => {
   req.session.destroy(() => res.json({ ok: true }));
+});
+
+// Only admin sessions may invoke maintenance; MCP/API keys cannot use it.
+router.get('/api/updates', requireAdmin, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const csrf = updates.csrfToken(req.session);
+  const [wrapper, postiz] = await Promise.all(['wrapper', 'postiz'].map(target => updates.status(target)));
+  req.session.save(error => {
+    if (error) return res.status(503).json({ error: 'Session could not be saved' });
+    res.json({ csrf, wrapper, postiz });
+  });
+});
+
+router.post('/api/updates/:target', requireAdmin, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!Object.hasOwn(updates.targets, req.params.target)) return res.status(404).json({ error: 'Unbekanntes Update-Ziel' });
+  if (!updates.verifyCsrf(req.session, req.get('X-Update-CSRF'))) return res.status(403).json({ error: 'Ungültige Sicherheitsprüfung. Einstellungen neu laden.' });
+  try {
+    const result = await updates.start(req.params.target);
+    console.info('[admin] GitHub update requested:', req.params.target);
+    res.status(202).json(result);
+  } catch (error) {
+    res.status(error.status || 503).json({ error: error.message });
+  }
 });
 
 // ── API: Change password ──────────────────────────────────────────────────────

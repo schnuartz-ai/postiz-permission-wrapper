@@ -13,4 +13,5 @@ jobs:
         with:
           node-version: '22'
       - run: node --check server.js && node --check mcp-server.js && node --check policy.js && node --check mutation-policy.js
+      - run: node --check admin-updates.js && node --check admin-routes.js && for script in deploy/*.sh; do bash -n "$script" || exit 1; done
       - run: npm test

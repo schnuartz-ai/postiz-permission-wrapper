@@ -1,0 +1,11 @@
+// Install only after replacing the example account with the actual dedicated
+// wrapper service account. No other unit or systemd operation is authorized.
+polkit.addRule(function(action, subject) {
+    if (action.id === "org.freedesktop.systemd1.manage-units" &&
+        subject.user === "postiz-wrapper" &&
+        action.lookup("verb") === "start" &&
+        (action.lookup("unit") === "postiz-update@wrapper.service" ||
+         action.lookup("unit") === "postiz-update@postiz.service")) {
+        return polkit.Result.YES;
+    }
+});
