@@ -4,19 +4,11 @@ const { validatePeriod, publicSummary, channelSummary } = require('./analytics')
 const { McpServer }                     = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { z }                             = require('zod');
-const { UPLOAD_DIR, stageSource, resolveAndUploadMedia: uploadMedia } = require('./media');
+const { UPLOAD_DIR } = require('./media');
+const { mediaRoute, deleteMedia, createMediaResolver } = require('./media-library');
 const { listTags, resolveTags } = require('./post-tags');
 const { targetIds } = require('./mutation-policy');
 const { buildSettings, validateMedia, validateSchedule } = require('./post-input');
-
-async function resolveMediaItems(items) {
-  const urls = [], errors = [];
-  for (const [index, item] of items.entries()) {
-    try { urls.push((await stageSource(item)).url); }
-    catch (error) { errors.push('Media ' + (index + 1) + ': ' + error.message); }
-  }
-  return { urls, errors };
-}
 
 /**
  * Formats the Postiz API response into the clean success structure.
@@ -67,7 +59,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
   function createServer(keyId) {
     const server = new McpServer({
       name: 'Postiz Wrapper',
-      version: '2.1.0',
+      version: '2.2.0',
       instructions: [
         'Tools zum Planen und Verwalten von Social-Media-Posts via Postiz.',
         'Vor create_post get_integration_schema aufrufen; Provider-Einstellungen über channel_settings übergeben. YouTube benötigt title, type (public/private/unlisted) und genau ein MP4-Video.',
@@ -103,7 +95,11 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
     }
 
     const policyFor = id => db.getKeyChannelPolicy(keyId, id);
-    const resolveAndUploadMedia = item => uploadMedia(item, db.getPostizApiKey());
+    const mediaResolver = () => {
+      const apiKey = db.getPostizApiKey();
+      const mediaProxy = (method, route, body) => proxyToPostiz(method, apiPrefix + route, body || {}, apiKey);
+      return createMediaResolver({ db, proxy: mediaProxy, apiKey });
+    };
     const preflight = posts => {
       for (const post of posts) {
         const ids = [post.integration.id, ...targetIds(post.settings, post.engagements)];
@@ -129,24 +125,73 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
       }
     );
 
+    server.tool(
+      'list_media',
+      'Listet vorhandene Postiz-Medien (18 pro Seite), optional nach Dateiname. IDs und Pfade zur Vorschau und Wiederverwendung.',
+      { page: z.number().int().min(1).max(100000).default(1), search: z.string().max(200).optional() },
+      async ({ page, search }) => {
+        try {
+          const query = new URLSearchParams({ page: String(page) });
+          if (search) query.set('search', search);
+          return toolResult(await proxy('GET', '/public/v1/media?' + query, {}));
+        } catch (error) { return toolError(error); }
+      }
+    );
+
+    server.tool(
+      'get_media',
+      'Zeigt Metadaten und den Datei-/Thumbnail-Pfad eines vorhandenen Mediums. Die Datei kann über den Pfad geöffnet werden. Für Posts media_paths: ["postiz:MEDIA_ID"] verwenden.',
+      { media_id: z.string() },
+      async ({ media_id }) => {
+        try {
+          const response = await proxy('GET', mediaRoute(media_id), {});
+          const result = toolResult(response);
+          const uri = response.body?.path;
+          if (!result.isError && typeof uri === 'string' && (uri.startsWith('https://') || uri.startsWith('http://'))) {
+            result.content.push({ type: 'resource_link', uri, name: response.body.originalName || response.body.name || media_id });
+          }
+          return result;
+        } catch (error) { return toolError(error); }
+      }
+    );
+
+    server.tool(
+      'delete_media',
+      'Entfernt ein Medium aus der Postiz-Mediathek, wenn der Admin diesem API-Key das Löschrecht erteilt hat. Die gespeicherte Datei bleibt für bestehende Posts erhalten.',
+      { media_id: z.string() },
+      async ({ media_id }) => {
+        try { return toolResult(await deleteMedia(db, keyId, proxy, media_id)); }
+        catch (error) { return toolError(error); }
+      }
+    );
+
     // ── upload_media ────────────────────────────────────────────────────────
     server.tool(
       'upload_media',
       [
-        'Lädt eine oder mehrere Mediendateien hoch und gibt öffentliche URLs zurück.',
+        'Lädt Bilder oder MP4 einmal in Postiz hoch (SHA-256-Deduplizierung) und gibt URLs sowie wiederverwendbare media_paths zurück.',
         'Jeder Eintrag in file_paths kann sein:',
         '(1) base64 data-URL: "data:image/png;base64,..." — empfohlen wenn ChatGPT Bilder generiert hat,',
         '(2) https-URL: wird heruntergeladen und re-gehostet,',
         '(3) lokaler Serverpfad: /home/..., /tmp/..., /mnt/... — nur wenn die Datei auf dem Wrapper-Server liegt.',
-        'Rückgabe: { media_urls: ["https://..."], errors: [...] }',
+        'Rückgabe: { media_urls: [...], media_paths: ["postiz:ID"], media_ids: [...], errors: [...] }. Für create_post/create_thread bevorzugt media_paths verwenden.',
       ].join(' '),
       {
         file_paths: z.array(z.string()).min(1).max(10)
           .describe('Liste von Medienpfaden/-quellen. Max. 10 Einträge.'),
       },
       async ({ file_paths }) => {
-        const { urls, errors } = await resolveMediaItems(file_paths);
-        const result = { media_urls: urls };
+        const resolveAndUploadMedia = mediaResolver();
+        const media = [], errors = [];
+        for (const [index, source] of file_paths.entries()) {
+          try { media.push(await resolveAndUploadMedia(source)); }
+          catch (error) { errors.push('Media ' + (index + 1) + ': ' + error.message); }
+        }
+        const result = {
+          media_urls: media.map(m => m.url),
+          media_paths: media.map(m => 'postiz:' + m.id),
+          media_ids: media.map(m => m.id),
+        };
         if (errors.length > 0) result.errors = errors;
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
       }
@@ -171,7 +216,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
       [
         'Erstellt oder plant einen Social-Media-Post auf einer oder mehreren Plattformen.',
         'Für X/Twitter-Threads stattdessen create_thread verwenden.',
-        'Medien via media_paths übergeben (kleine base64-Datei, öffentliche HTTPS-URL oder freigegebener Serverpfad); MP4 unterstützt.',
+        'Medien via media_paths übergeben (postiz:MEDIA_ID, kleine base64-Datei, öffentliche HTTPS-URL oder freigegebener Serverpfad); MP4 unterstützt. Vorhandene IDs werden nicht erneut hochgeladen.',
         'Vorher get_integration_schema aufrufen. YouTube: settings.title und settings.type (public/private/unlisted), genau ein MP4. type auf oberster Ebene ist der Planungsmodus.',
         'Policy-Regeln gelten: gesperrte Kanäle → 403, draft-Kanäle → Entwurfsmodus.',
       ].join(' '),
@@ -202,6 +247,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           .describe('Vorhandene Workspace-Tags als IDs oder exakte Namen aus list_tags. Mehrere erlaubt. Unbekannte Tags werden abgelehnt.'),
       },
       async ({ integration_ids, content, type = 'now', post_type = 'post', date, media_paths, image_urls, short_link = false, tags = [], channel_settings = [] }) => {
+        const resolveAndUploadMedia = mediaResolver();
         if (new Set(integration_ids).size !== integration_ids.length ||
             new Set(channel_settings.map(entry => entry.integration_id)).size !== channel_settings.length ||
             channel_settings.some(entry => !integration_ids.includes(entry.integration_id))) {
@@ -342,6 +388,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           .describe('Vorhandene Workspace-Tags als IDs oder exakte Namen aus list_tags. Mehrere erlaubt. Unbekannte Tags werden abgelehnt.'),
       },
       async ({ integration_id, type = 'now', date, posts, short_link = false, tags = [], settings, engagements }) => {
+        const resolveAndUploadMedia = mediaResolver();
 
         try {
           validateSchedule(type, date);

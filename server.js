@@ -10,6 +10,7 @@ const { applyPolicy }    = require('./policy');
 const { trackPostMutation } = require('./post-tracking');
 const { assertNewPosts, authorizePostMutation, authorizeMoves } = require('./mutation-policy');
 const adminRoutes        = require('./admin-routes');
+const { deleteMedia } = require('./media-library');
 const { mountMcpRoutes } = require('./mcp-server');
 const oauthRoutes       = require('./oauth-routes');
 
@@ -178,6 +179,11 @@ async function bootstrap() {
       const proxy = (method, url, body) => proxyToPostiz(method, API_PREFIX + url, body, postizKey);
       const policyFor = id => db.getKeyChannelPolicy(req.apiKeyId, id);
       if (!['GET', 'HEAD'].includes(req.method)) {
+        const media = req.method === 'DELETE' && req.path.match(/^[/]public[/]v1[/]media[/]([a-zA-Z0-9_-]{1,128})$/);
+        if (media) {
+          const result = await deleteMedia(db, req.apiKeyId, proxy, media[1]);
+          return res.status(result.status).json(result.body);
+        }
         try {
           if (req.method === 'POST' && req.path === '/public/v1/posts/reschedule') {
             await authorizeMoves(proxy, policyFor, req.body?.moves);

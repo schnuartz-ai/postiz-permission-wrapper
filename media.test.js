@@ -5,9 +5,10 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
+const { createHash } = require('node:crypto');
 const { Readable, Writable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
-const { publicAddress, signatureMatches, byteLimiter, stageSource, resolveAndUploadMedia } = require('./media');
+const { publicAddress, signatureMatches, byteLimiter, stage, stageSource, resolveAndUploadMedia } = require('./media');
 const { buildSettings, validateMedia, validateSchedule } = require('./post-input');
 const mp4 = Buffer.from('00000018667479706d70343200000000','hex');
 const data = 'data:video/mp4;base64,' + mp4.toString('base64');
@@ -90,4 +91,14 @@ test('stream original MP4 bytes and filename to Postiz with a real media ID', as
     else process.env.POSTIZ_BASE_URL = previous;
     await new Promise(resolve => server.close(resolve));
   }
+});
+
+test('staging validates split signatures and computes size and hash in one pass', async () => {
+  const media = await stage(Readable.from([mp4.subarray(0, 3), mp4.subarray(3)]), 'video/mp4', AbortSignal.timeout(10000), false);
+  try {
+    assert.equal(media.size, mp4.length);
+    assert.equal(media.hash, createHash('sha256').update(mp4).digest('hex'));
+    assert.deepEqual(await fs.readFile(media.file), mp4);
+  } finally { await fs.unlink(media.file); }
+  await assert.rejects(stage(Readable.from([Buffer.from('bad')]), 'video/mp4', AbortSignal.timeout(10000), false), /MIME/);
 });

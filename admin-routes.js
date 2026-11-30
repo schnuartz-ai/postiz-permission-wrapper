@@ -161,6 +161,13 @@ router.patch('/api/keys/:id', requireAdmin, express.json(), (req, res) => {
   res.json({ ok: true, id, name });
 });
 
+// Organization-wide media library permission; independent of channel policy.
+router.patch('/api/keys/:id/media-permissions', requireAdmin, express.json(), (req, res) => {
+  if (typeof req.body?.allow_delete !== 'boolean') return res.status(400).json({ error: 'allow_delete must be boolean' });
+  if (!db.setMediaDelete(req.params.id, req.body.allow_delete)) return res.status(404).json({ error: 'Key nicht gefunden.' });
+  res.json({ ok: true, media_delete: req.body.allow_delete ? 1 : 0 });
+});
+
 // Rotate a key's value
 router.post('/api/keys/:id/rotate', requireAdmin, (req, res) => {
   const { id } = req.params;

@@ -69,6 +69,16 @@ function _initSchema() {
     CREATE INDEX IF NOT EXISTS post_activity_time ON post_activity(timestamp);
     CREATE INDEX IF NOT EXISTS activity_log_time ON activity_log(timestamp);
 
+    CREATE TABLE IF NOT EXISTS media_upload_cache (
+      scope TEXT NOT NULL,
+      hash TEXT NOT NULL,
+      media_id TEXT NOT NULL,
+      media_path TEXT NOT NULL,
+      PRIMARY KEY (scope, hash)
+    );
+    CREATE INDEX IF NOT EXISTS media_cache_path ON media_upload_cache(scope, media_path);
+    CREATE INDEX IF NOT EXISTS media_cache_id ON media_upload_cache(scope, media_id);
+
     CREATE TABLE IF NOT EXISTS api_key_policies (
       key_id       TEXT NOT NULL,
       channel_id   TEXT NOT NULL,
@@ -82,6 +92,10 @@ function _initSchema() {
 
   // Add key_id column to activity_log if it doesn't exist yet (migration)
   try { _db.exec('ALTER TABLE activity_log ADD COLUMN key_id TEXT'); } catch (_) {}
+
+  if (!_db.pragma('table_info(api_keys)').some(c => c.name === 'media_delete')) {
+    _db.exec('ALTER TABLE api_keys ADD COLUMN media_delete INTEGER NOT NULL DEFAULT 0 CHECK(media_delete IN (0,1))');
+  }
 
   // Migrate old single wrapper_api_key → api_keys table
   _migrateWrapperKey();
@@ -169,20 +183,37 @@ function createApiKey(name) {
   const now      = Date.now();
   getDb().prepare('INSERT INTO api_keys (id, name, key_value, created_at) VALUES (?, ?, ?, ?)')
     .run(id, name, keyValue, now);
-  return { id, name, key_value: keyValue, created_at: now };
+  return { id, name, key_value: keyValue, created_at: now, media_delete: 0 };
 }
 
 function listApiKeys() {
-  return getDb().prepare('SELECT id, name, key_value, created_at FROM api_keys ORDER BY created_at ASC').all();
+  return getDb().prepare('SELECT id, name, key_value, created_at, media_delete FROM api_keys ORDER BY created_at ASC').all();
 }
 
 function getApiKeyById(id) {
-  return getDb().prepare('SELECT id, name, key_value, created_at FROM api_keys WHERE id = ?').get(id) || null;
+  return getDb().prepare('SELECT id, name, key_value, created_at, media_delete FROM api_keys WHERE id = ?').get(id) || null;
 }
 
 function getApiKeyByValue(value) {
   if (!value) return null;
-  return getDb().prepare('SELECT id, name, key_value, created_at FROM api_keys WHERE key_value = ?').get(value) || null;
+  return getDb().prepare('SELECT id, name, key_value, created_at, media_delete FROM api_keys WHERE key_value = ?').get(value) || null;
+}
+
+function setMediaDelete(id, allowed) {
+  return getDb().prepare('UPDATE api_keys SET media_delete = ? WHERE id = ?').run(allowed ? 1 : 0, id).changes === 1;
+}
+
+function getCachedMedia(scope, hash) {
+  return getDb().prepare('SELECT media_id FROM media_upload_cache WHERE scope = ? AND hash = ?').get(scope, hash);
+}
+function getCachedMediaByPath(scope, mediaPath) {
+  return getDb().prepare('SELECT media_id FROM media_upload_cache WHERE scope = ? AND media_path = ? LIMIT 1').get(scope, mediaPath);
+}
+function cacheMedia(scope, hash, media) {
+  getDb().prepare('INSERT OR REPLACE INTO media_upload_cache(scope, hash, media_id, media_path) VALUES (?, ?, ?, ?)').run(scope, hash, media.id, media.path);
+}
+function forgetCachedMedia(scope, id) {
+  getDb().prepare('DELETE FROM media_upload_cache WHERE scope = ? AND media_id = ?').run(scope, id);
 }
 
 function renameApiKey(id, name) {
@@ -340,6 +371,11 @@ module.exports = {
   getApiKeyById,
   getApiKeyByValue,
   renameApiKey,
+  setMediaDelete,
+  getCachedMedia,
+  getCachedMediaByPath,
+  cacheMedia,
+  forgetCachedMedia,
   rotateApiKey,
   deleteApiKey,
   // Per-key channel policies
