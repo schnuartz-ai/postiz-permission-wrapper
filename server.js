@@ -112,50 +112,32 @@ async function bootstrap() {
   app.use('/admin', adminRoutes);
 
 
-  // ── /upload  — Multipart file upload, authenticated via Wrapper-Key ──────
+  // Multipart uploads share the same MIME checks and bounded streaming as MCP.
   {
     const multer = require('multer');
-    const crypto = require('crypto');
-    const path   = require('path');
-    const fs     = require('fs');
-
-    const UPLOAD_DIR  = path.join(__dirname, 'public', 'uploads');
-    const PUBLIC_BASE = 'https://postiz.clavastack.com/wrapper/uploads';
-    const EXT_MAP     = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' };
-
-    const storage = multer.memoryStorage();
-    const upload  = multer({
-      storage,
-      limits: { fileSize: 20 * 1024 * 1024, files: 10 },
-      fileFilter: (_req, file, cb) => {
-        cb(null, !!EXT_MAP[file.mimetype]);
-      },
-    });
-
-    app.post('/upload', requireWrapperKey, upload.array('files', 10), (req, res) => {
-      if (!req.files || req.files.length === 0)
-        return res.status(400).json({ error: 'Keine Dateien empfangen. Feld: files (multipart/form-data).' });
-
-      fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-      const media_urls = [];
-      const errors     = [];
-
-      for (const file of req.files) {
-        const ext = EXT_MAP[file.mimetype];
-        if (!ext) { errors.push(`${file.originalname}: Typ nicht erlaubt (${file.mimetype})`); continue; }
-        const uid  = crypto.randomBytes(8).toString('hex');
-        const base = (file.originalname || 'upload').replace(/[^a-zA-Z0-9._-]/g, '_').replace(/\.[^.]+$/, '');
-        const name = `${base}_${uid}${ext}`;
-        try {
-          fs.writeFileSync(path.join(UPLOAD_DIR, name), file.buffer);
-          media_urls.push(`${PUBLIC_BASE}/${name}`);
-          console.log('[upload]', name, file.size + 'B');
-        } catch (e) {
-          errors.push(`${file.originalname}: ${e.message}`);
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const { TYPES, MAX_LIMIT, stage } = require('./media');
+    const uploadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postiz-ingress-'));
+    const upload = multer({
+      dest: uploadDir,
+      limits: { fileSize: MAX_LIMIT, files: 10, fields: 0, parts: 10 },
+      fileFilter: (_req, file, cb) => cb(null, Object.hasOwn(TYPES, file.mimetype)),
+    }).array('files', 10);
+    app.post('/upload', requireWrapperKey, (req, res) => {
+      upload(req, res, async error => {
+        if (error) return res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: 'Invalid multipart media upload' });
+        if (!req.files?.length) return res.status(400).json({ error: 'No supported files received' });
+        const media_urls = [], errors = [];
+        for (const [index, file] of req.files.entries()) {
+          try {
+            const media = await stage(fs.createReadStream(file.path), file.mimetype, AbortSignal.timeout(5 * 60 * 1000));
+            media_urls.push(media.url);
+          } catch (error) { errors.push('Media ' + (index + 1) + ': ' + error.message); }
+          finally { await fs.promises.unlink(file.path).catch(() => {}); }
         }
-      }
-
-      res.json({ media_urls, ...(errors.length ? { errors } : {}) });
+        res.status(media_urls.length ? 200 : 400).json({ media_urls, ...(errors.length ? { errors } : {}) });
+      });
     });
   }
 
