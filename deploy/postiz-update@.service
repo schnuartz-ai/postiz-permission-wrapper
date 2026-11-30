@@ -1,0 +1,17 @@
+[Unit]
+Description=Fetch, deploy and restart Postiz component (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=postiz-deploy
+Group=postiz-deploy
+EnvironmentFile=/etc/postiz-updates/%i.env
+Environment=GIT_TERMINAL_PROMPT=0
+StateDirectory=postiz-updates
+StateDirectoryMode=0755
+ExecStart=/usr/local/libexec/postiz-update %i
+TimeoutStartSec=45min
+UMask=0022
+PrivateTmp=true
