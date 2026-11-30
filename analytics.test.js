@@ -41,3 +41,17 @@ test('tracking preserves upstream result and records transport ambiguity', async
   assert.deepEqual(events.map(e=>e.outcome),['failed','uncertain']);
   assert.throws(()=>validatePeriod('2024-01-01','2026-12-01','createdAt'));
 });
+
+test('initial scheduling and inactive keys are independent of current post state', () => {
+  const data = aggregate([post('a','API','PUBLISHED')], period, {
+    ...tracking,
+    agents: [...tracking.agents, {id:'idle',name:'Idle'}],
+    initial: [{key_id:'key',agent_name:'Old',initial_type:'schedule',count:3}],
+    activities: [{key_id:'key',agent_name:'Old',action:'create',outcome:'ok',count:3,requests:3}]
+  });
+  const a = data.by_agent.find(a=>a.id==='key');
+  assert.equal(a.initially_scheduled,3);
+  assert.equal(a.created,3);
+  assert.equal(a.queue,0);
+  assert.equal(data.by_agent.find(a=>a.id==='idle').total,0);
+});

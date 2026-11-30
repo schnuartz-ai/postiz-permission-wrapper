@@ -38,7 +38,8 @@ function aggregate(posts, period, tracking) {
   function agentRow(key, name, source = 'agent') {
     return bucket(byAgent, JSON.stringify([source, key]), {
       id: key, name: names.get(key) || name, source,
-      created: 0, rescheduled: 0, deleted: 0, edited: 0, failed: 0, uncertain: 0, blocked: 0
+      created: 0, initially_scheduled: 0, initially_draft: 0, initially_now: 0,
+      rescheduled: 0, deleted: 0, edited: 0, failed: 0, uncertain: 0, blocked: 0
     });
   }
   for (const post of rows) {
@@ -64,6 +65,13 @@ function aggregate(posts, period, tracking) {
     if (field) row[field] += activity.count;
     if (activity.outcome === 'failed') row.failed += activity.requests;
     if (activity.outcome === 'uncertain') row.uncertain += activity.requests;
+  }
+  for (const agent of tracking.agents) agentRow(agent.id, agent.name);
+  for (const item of tracking.initial || []) {
+    const row = agentRow(item.key_id, item.agent_name);
+    if (item.initial_type === 'schedule') row.initially_scheduled += item.count;
+    else if (item.initial_type === 'draft') row.initially_draft += item.count;
+    else if (item.initial_type === 'now') row.initially_now += item.count;
   }
   for (const blocked of tracking.blocked) agentRow(blocked.key_id, blocked.key_id).blocked += blocked.count;
   const sorted = map => [...map.values()].sort((a,b) => b.total - a.total);

@@ -302,6 +302,11 @@ function getPostAnalytics(start, end) {
       FROM post_activity WHERE timestamp >= ? AND timestamp < ?
       GROUP BY key_id, agent_name, action, outcome
     `).all(start, end),
+    initial: database.prepare(`
+      SELECT key_id, agent_name, initial_type, COUNT(*) AS count
+      FROM post_attribution WHERE created_at >= ? AND created_at < ?
+      GROUP BY key_id, agent_name, initial_type
+    `).all(start, end),
     blocked: database.prepare(`
       SELECT key_id, COUNT(*) AS count FROM activity_log
       WHERE timestamp >= ? AND timestamp < ? AND policy_applied = 'blocked' AND key_id IS NOT NULL

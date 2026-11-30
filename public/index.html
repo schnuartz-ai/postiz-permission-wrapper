@@ -1135,7 +1135,7 @@ document.getElementById('changePwForm').addEventListener('submit', async (e) => 
 
 // ── Analytics ─────────────────────────────────────────────────────────────
 const ANALYTICS_DAY = 86400000;
-let analyticsRangeDays = 30, analyticsSequence = 0, analyticsRows = [];
+let analyticsRangeDays = 30, analyticsSequence = 0, analyticsRows = [], analyticsSelectedAgent = null, analyticsPeriodDays = 30;
 const sourceColors = { agent: '#6366f1', web: '#a1a1aa', api: '#d97706', unknown: '#475569' };
 const sourceLabels = { agent: 'Agents', web: 'Manuell / Web', api: 'API / CLI – nicht zugeordnet', unknown: 'Unbekannt / Sonstige' };
 function analyticsPreset(days, future = false) {
@@ -1148,7 +1148,8 @@ function renderAgentDetail() {
   const row = analyticsRows[Number(document.getElementById('analyticsAgentSelect').value)];
   const detail = document.getElementById('analyticsAgentDetail');
   if (!row) { detail.textContent = 'Keine Agent-Aktivitäten in diesem Zeitraum.'; return; }
-  const values = [['Bestätigt erstellt', row.created], ['Verschoben', row.rescheduled], ['Löschaktionen', row.deleted], ['Bearbeitungsaktionen', row.edited], ['Fehlgeschlagene Anfragen', row.failed], ['Unbestätigte Anfragen', row.uncertain], ['Policy blockiert', row.blocked], ['Live-Anteil', row.total ? Math.round(row.published / row.total * 100) + '%' : '–']];
+  analyticsSelectedAgent = row.id;
+  const values = [['Bestätigt erstellt', row.created], ['Direkt terminiert', row.initially_scheduled], ['Als Entwurf angelegt', row.initially_draft], ['Sofort beauftragt', row.initially_now], ['Erstellt / Tag', (row.created / analyticsPeriodDays).toFixed(1)], ['Verschoben', row.rescheduled], ['Löschaktionen', row.deleted], ['Bearbeitungsaktionen', row.edited], ['Fehlgeschlagene Anfragen', row.failed], ['Unbestätigte Anfragen', row.uncertain], ['Policy blockiert', row.blocked], ['Live-Anteil', row.total ? Math.round(row.published / row.total * 100) + '%' : '–']];
   detail.innerHTML = values.map(([label, value]) => `<div class="bg-gray-800 rounded-lg p-3"><div class="text-lg font-semibold text-white">${esc(value)}</div><div class="text-xs text-gray-400">${esc(label)}</div></div>`).join('');
 }
 function renderSources(data) {
@@ -1161,7 +1162,7 @@ function renderSources(data) {
   document.getElementById('analyticsLeaderboard').innerHTML = all.filter(a => a.total > 0).map(a => `<div class="flex gap-2 items-center text-xs"><span class="w-36 truncate" title="${esc(a.name)}">${esc(a.name)}</span><div class="flex-1 bg-gray-800 h-2 rounded-full overflow-hidden"><div class="h-2" style="background:${sourceColors[a.source]};width:${a.total / max * 100}%"></div></div><span class="w-12 text-right">${a.total}</span></div>`).join('') || '<span class="text-gray-500 text-xs">Keine Posts.</span>';
   document.getElementById('analyticsAgents').innerHTML = all.map(a => `<tr class="border-t border-gray-800"><td class="p-2">${esc(a.name)}</td>${[a.total,a.published,a.queue,a.draft,a.errors,a.total ? Math.round(a.published / a.total * 100) + '%' : '–'].map(v => `<td class="p-2 text-right">${esc(v)}</td>`).join('')}</tr>`).join('');
   const select = document.getElementById('analyticsAgentSelect');
-  const previous = analyticsRows[Number(select.value)]?.id;
+  const previous = analyticsSelectedAgent;
   analyticsRows = all.filter(a => a.source === 'agent');
   select.innerHTML = analyticsRows.map((a,i) => `<option value="${i}">${esc(a.name)}</option>`).join('');
   const index = analyticsRows.findIndex(a => a.id === previous);
@@ -1209,6 +1210,7 @@ async function loadAnalytics() {
     note.textContent = basis === 'createdAt' ? 'Erstellt im Zeitraum · aktueller Status · je Kanal ein Root-Post, ohne gelöschte Posts.' : 'Kalendertermine im Zeitraum · wiederkehrende Termine zählen einzeln.';
     document.getElementById('stat-total-label').textContent = basis === 'createdAt' ? 'Erstellt' : 'Kalendertermine';
     document.getElementById('stat-total').textContent = data.total;
+    analyticsPeriodDays = (endTime - startTime) / ANALYTICS_DAY;
     renderSources(data);
 
     const s = data.by_state || {};
