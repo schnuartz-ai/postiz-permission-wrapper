@@ -6,7 +6,7 @@ function mutationAction(method, url) {
   const path = url.split('?')[0];
   if (method === 'POST' && path === '/public/v1/posts') return 'create';
   if (method === 'POST' && path === '/public/v1/posts/reschedule') return 'reschedule';
-  if (method === 'DELETE' && /^\/public\/v1\/posts\/[^/]+$/.test(path)) return 'delete';
+  if (method === 'DELETE' && /^\/public\/v1\/posts\/[^/]+(?:\/draft)?$/.test(path)) return 'delete';
   if (method === 'PUT' && /^\/public\/v1\/posts\/[^/]+\/(settings|engagements|status|release-id)$/.test(path)) return 'edit';
   return null;
 }
