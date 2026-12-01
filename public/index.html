@@ -1076,7 +1076,7 @@ function renderChannel(ch) {
       <button class="policy-btn ${ch.policy === 'auto' ? 'active-auto' : ''}"
         data-channel-id="${esc(ch.id)}" data-policy="auto" data-name="${esc(ch.name)}">Auto</button>
       <button class="policy-btn ${ch.policy === 'draft' ? 'active-draft' : ''}"
-        data-channel-id="${esc(ch.id)}" data-policy="draft" data-name="${esc(ch.name)}">Draft</button>
+        data-channel-id="${esc(ch.id)}" data-policy="draft" data-name="${esc(ch.name)}" title="Entwürfe erstellen und löschen; keine geplanten oder veröffentlichten Posts löschen">Draft</button>
       <button class="policy-btn ${ch.policy === 'blocked' ? 'active-blocked' : ''}"
         data-channel-id="${esc(ch.id)}" data-policy="blocked" data-name="${esc(ch.name)}">Blocked</button>
     </div>
