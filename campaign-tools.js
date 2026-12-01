@@ -27,6 +27,13 @@ function registerCampaignTools(server, db, keyId, proxy, toolResult, toolError) 
         return toolResult(await proxy(method,path,body));
       } catch (error) { return toolError(error); }
     });
+  const postIds = z.array(id).min(1).max(100);
+  const changes = z.array(z.object({id,integrationId:id,expectedPublishDate:date,expectedUpdatedAt:date,date,kind:z.enum(['insert','shift'])}).strict()).min(1).max(100);
+  register('get_scheduling_rules','Read per-account posting times (UTC minute offsets) and default evergreen setting.',{},'GET',()=>'/evergreen/rules');
+  register('set_account_scheduling_default','Set account default for future new posts; existing posts stay unchanged. Requires auto and campaign management.',{integration_id:id,evergreen:z.boolean()},'PUT',a=>'/evergreen/rules/'+a.integration_id,a=>({evergreen:a.evergreen}));
+  register('bulk_set_post_flexibility','Mark selected future root posts fixed or evergreen. Campaign and recurring posts are protected regardless.',{evergreen:z.boolean(),posts:z.array(z.object({id,expectedPublishDate:date}).strict()).min(1).max(100)},'PUT',()=>'/evergreen/flexibility',a=>({posts:a.posts,action:{kind:'flexibility',evergreen:a.evergreen}}));
+  register('preview_evergreen_insert','Plan insertion of existing drafts at their configured posting times; return exact changes for review. Never modifies posts.',{post_ids:postIds},'POST',()=>'/evergreen/preview',a=>({postIds:a.post_ids}));
+  register('apply_evergreen_insert','Schedule existing drafts and shift explicitly approved evergreen posts. Pass the exact preview changes; requires auto on every affected account. If workflowFailed is nonempty inspect before retrying.',{post_ids:postIds,changes},'POST',()=>'/evergreen/apply',a=>({postIds:a.post_ids,changes:a.changes}));
   register('list_campaigns','List workspace campaigns and agent instructions.',{},'GET',()=>'/campaigns');
   register('get_campaign','Campaign timeline, events, posts and status counts.',{campaign_id:id},'GET',a=>'/campaigns/'+a.campaign_id);
   register('create_campaign','Create a campaign; requires campaign management permission.',{campaign},'POST',()=>'/campaigns',a=>a.campaign);
