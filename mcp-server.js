@@ -245,11 +245,12 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           .describe('Bereits öffentliche Medien-URLs (Legacy-Feld). Alternativ media_paths verwenden.'),
         short_link: z.boolean().default(false).optional()
           .describe('URLs im Post als Kurzlink.'),
+        scheduling_flexibility: z.enum(['fixed','evergreen']).optional().describe('Omit to use account default. Campaign posts are protected.'),
         campaign_id: z.string().min(1).max(128).optional().describe('Campaign ID from list_campaigns.'),
         tags: z.array(z.string()).default([]).optional()
           .describe('Vorhandene Workspace-Tags als IDs oder exakte Namen aus list_tags. Mehrere erlaubt. Unbekannte Tags werden abgelehnt.'),
       },
-      async ({ integration_ids, content, type = 'now', post_type = 'post', date, media_paths, image_urls, short_link = false, tags = [], campaign_id, channel_settings = [] }) => {
+      async ({ integration_ids, content, type = 'now', post_type = 'post', date, media_paths, image_urls, short_link = false, tags = [], campaign_id, scheduling_flexibility, channel_settings = [] }) => {
         const resolveAndUploadMedia = mediaResolver();
         if (new Set(integration_ids).size !== integration_ids.length ||
             new Set(channel_settings.map(entry => entry.integration_id)).size !== channel_settings.length ||
@@ -319,7 +320,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
             }
             post.value = [{ content, image }];
           }
-          body = { type, date: effectiveDate, shortLink: short_link, tags: selectedTags, ...(campaign_id ? {campaignId:campaign_id} : {}), posts };
+          body = { type, date: effectiveDate, shortLink: short_link, tags: selectedTags, ...(scheduling_flexibility ? {schedulingFlexibility:scheduling_flexibility} : {}), ...(campaign_id ? {campaignId:campaign_id} : {}), posts };
         } catch (error) { return toolError(error); }
         const allUrls = resolvedMedia.map(m => m.url);
 
@@ -387,11 +388,12 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           .describe('Die einzelnen Tweets des Threads. Reihenfolge = Reihenfolge im Thread.'),
         short_link: z.boolean().default(false).optional()
           .describe('URLs als Kurzlink.'),
+        scheduling_flexibility: z.enum(['fixed','evergreen']).optional().describe('Omit to use account default. Campaign posts are protected.'),
         campaign_id: z.string().min(1).max(128).optional().describe('Campaign ID from list_campaigns.'),
         tags: z.array(z.string()).default([]).optional()
           .describe('Vorhandene Workspace-Tags als IDs oder exakte Namen aus list_tags. Mehrere erlaubt. Unbekannte Tags werden abgelehnt.'),
       },
-      async ({ integration_id, type = 'now', date, posts, short_link = false, tags = [], campaign_id, settings, engagements }) => {
+      async ({ integration_id, type = 'now', date, posts, short_link = false, tags = [], campaign_id, scheduling_flexibility, settings, engagements }) => {
         const resolveAndUploadMedia = mediaResolver();
 
         try {
@@ -429,6 +431,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           date: effectiveDate,
           shortLink: short_link,
           tags: selectedTags,
+          ...(scheduling_flexibility ? {schedulingFlexibility:scheduling_flexibility} : {}),
           ...(campaign_id ? {campaignId:campaign_id} : {}),
           useDefaultDelay: true,
           posts: [{
