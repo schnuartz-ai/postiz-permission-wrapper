@@ -34,10 +34,8 @@ function assertNewPosts(body) {
   }
 }
 
-// All existing-post writes require auto on the original channel and on every
-// involved engagement channel, including existing and newly added targets.
-// In particular, a draft-only key cannot modify an already queued post.
-async function authorizePostMutation(proxy, policyFor, id, patch = {}) {
+// Read a verified root before any existing-post mutation.
+async function verifiedPost(proxy, id) {
   if (typeof id !== 'string' || !id) throw new Error('Missing post ID');
   const response = await proxy('GET', '/public/v1/posts/' + encodeURIComponent(id), {});
   if (!response || response.status < 200 || response.status >= 300) throw new Error('Post could not be verified');
@@ -51,11 +49,33 @@ async function authorizePostMutation(proxy, policyFor, id, patch = {}) {
       !details.settings || typeof details.settings !== 'object') {
     throw new Error('Only unpublished, verified root posts can be modified');
   }
-  const ids = new Set([source, ...targetIds(details.settings), ...targetIds(patch.settings, patch.engagements)]);
+  return details;
+}
+
+// Edits and moves still require auto on every involved channel.
+async function authorizePostMutation(proxy, policyFor, id, patch = {}) {
+  const details = await verifiedPost(proxy, id);
+  const ids = new Set([details.integration, ...targetIds(details.settings), ...targetIds(patch.settings, patch.engagements)]);
   for (const channel of ids) {
     if (policyFor(channel) !== 'auto') throw new Error('Post mutation requires auto permission for every involved channel');
   }
   return details;
+}
+
+// A draft grant permits deletion, not editing or scheduling. The dedicated
+// upstream route checks the draft state again atomically and never falls back.
+async function authorizePostDeletion(proxy, policyFor, id) {
+  const details = await verifiedPost(proxy, id);
+  const root = details.posts[0];
+  const policies = [details.integration, ...targetIds(details.settings)].map(policyFor);
+  const path = '/public/v1/posts/' + encodeURIComponent(id);
+  if (policies.every(policy => policy === 'auto')) return path;
+  if (policies.some(policy => !['auto', 'draft'].includes(policy)) ||
+      root.state !== 'DRAFT' || typeof root.updatedAt !== 'string' ||
+      !Number.isFinite(Date.parse(root.updatedAt))) {
+    throw new Error('Draft permission only allows deleting verified drafts on permitted channels');
+  }
+  return path + '/draft?' + new URLSearchParams({ expectedUpdatedAt: root.updatedAt });
 }
 
 async function authorizeMoves(proxy, policyFor, moves) {
@@ -64,4 +84,4 @@ async function authorizeMoves(proxy, policyFor, moves) {
   for (const move of moves) await authorizePostMutation(proxy, policyFor, move.id);
 }
 
-module.exports = { targetIds, assertNewPosts, authorizePostMutation, authorizeMoves };
+module.exports = { targetIds, assertNewPosts, authorizePostMutation, authorizePostDeletion, authorizeMoves };
