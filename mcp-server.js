@@ -33,7 +33,7 @@ function formatScheduleResponse(postizBody, scheduledAt, integrationMap) {
 
 // ---------------------------------------------------------------------------
 
-const { authorizePostMutation, authorizeMoves } = require('./mutation-policy');
+const { authorizePostMutation, authorizePostDeletion, authorizeMoves } = require('./mutation-policy');
 const delayMinutes = z.number().int().refine(n => (n >= 0 && Number.isSafeInteger(n * 60000)) || n === -30 || n === -60);
 const target = z.object({ id: z.string().min(1) }).strict();
 const textTarget = target.extend({ text: z.string().trim().min(1) });
@@ -478,7 +478,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
     // ── get_channel_policies ─────────────────────────────────────────────────
     server.tool(
       'get_channel_policies',
-      'Zeigt für jeden verbundenen Account, ob Postings direkt veröffentlicht werden (auto), als Entwurf gespeichert werden (draft) oder blockiert sind (blocked). Vor dem Schedulen aufrufen um sicherzustellen dass der Channel auf auto steht.',
+      'Zeigt für jeden verbundenen Account, ob Postings direkt veröffentlicht werden (auto), als Entwurf gespeichert und nur als Entwurf gelöscht werden dürfen (draft) oder blockiert sind (blocked). Vor dem Schedulen aufrufen um sicherzustellen dass der Channel auf auto steht.',
       {},
       async () => {
         const r = await proxy('GET', '/public/v1/integrations', {});
@@ -572,12 +572,12 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
     // ── delete_post ──────────────────────────────────────────────────────────
     server.tool(
       'delete_post',
-      'Löscht einen geplanten Post.',
+      'Löscht einen unveröffentlichten Post. Draft-Permission erlaubt ausschließlich das Löschen aktueller Entwürfe auf erlaubten Kanälen; geplante Posts erfordern Auto-Permission.',
       { post_id: z.string() },
       async ({ post_id }) => {
         try {
-          await authorize(post_id);
-          return toolResult(await proxy('DELETE', '/public/v1/posts/' + encodeURIComponent(post_id), {}));
+          const route = await authorizePostDeletion(proxy, policyFor, post_id);
+          return toolResult(await proxy('DELETE', route, {}));
         } catch (error) { return toolError(error); }
       }
     );
