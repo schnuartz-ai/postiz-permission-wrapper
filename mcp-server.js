@@ -1,4 +1,5 @@
 'use strict';
+const { registerCampaignTools } = require('./campaign-tools');
 const { trackPostMutation } = require('./post-tracking');
 const { validatePeriod, publicSummary, channelSummary } = require('./analytics');
 const { McpServer }                     = require('@modelcontextprotocol/sdk/server/mcp.js');
@@ -94,6 +95,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
       return null;
     }
 
+    registerCampaignTools(server, db, keyId, proxy, toolResult, toolError);
     const policyFor = id => db.getKeyChannelPolicy(keyId, id);
     const mediaResolver = () => {
       const apiKey = db.getPostizApiKey();
@@ -243,10 +245,12 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           .describe('Bereits öffentliche Medien-URLs (Legacy-Feld). Alternativ media_paths verwenden.'),
         short_link: z.boolean().default(false).optional()
           .describe('URLs im Post als Kurzlink.'),
+        scheduling_flexibility: z.enum(['fixed','evergreen']).optional().describe('Omit to use account default. Campaign posts are protected.'),
+        campaign_id: z.string().min(1).max(128).optional().describe('Campaign ID from list_campaigns.'),
         tags: z.array(z.string()).default([]).optional()
           .describe('Vorhandene Workspace-Tags als IDs oder exakte Namen aus list_tags. Mehrere erlaubt. Unbekannte Tags werden abgelehnt.'),
       },
-      async ({ integration_ids, content, type = 'now', post_type = 'post', date, media_paths, image_urls, short_link = false, tags = [], channel_settings = [] }) => {
+      async ({ integration_ids, content, type = 'now', post_type = 'post', date, media_paths, image_urls, short_link = false, tags = [], campaign_id, scheduling_flexibility, channel_settings = [] }) => {
         const resolveAndUploadMedia = mediaResolver();
         if (new Set(integration_ids).size !== integration_ids.length ||
             new Set(channel_settings.map(entry => entry.integration_id)).size !== channel_settings.length ||
@@ -316,7 +320,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
             }
             post.value = [{ content, image }];
           }
-          body = { type, date: effectiveDate, shortLink: short_link, tags: selectedTags, posts };
+          body = { type, date: effectiveDate, shortLink: short_link, tags: selectedTags, ...(scheduling_flexibility ? {schedulingFlexibility:scheduling_flexibility} : {}), ...(campaign_id ? {campaignId:campaign_id} : {}), posts };
         } catch (error) { return toolError(error); }
         const allUrls = resolvedMedia.map(m => m.url);
 
@@ -384,10 +388,12 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           .describe('Die einzelnen Tweets des Threads. Reihenfolge = Reihenfolge im Thread.'),
         short_link: z.boolean().default(false).optional()
           .describe('URLs als Kurzlink.'),
+        scheduling_flexibility: z.enum(['fixed','evergreen']).optional().describe('Omit to use account default. Campaign posts are protected.'),
+        campaign_id: z.string().min(1).max(128).optional().describe('Campaign ID from list_campaigns.'),
         tags: z.array(z.string()).default([]).optional()
           .describe('Vorhandene Workspace-Tags als IDs oder exakte Namen aus list_tags. Mehrere erlaubt. Unbekannte Tags werden abgelehnt.'),
       },
-      async ({ integration_id, type = 'now', date, posts, short_link = false, tags = [], settings, engagements }) => {
+      async ({ integration_id, type = 'now', date, posts, short_link = false, tags = [], campaign_id, scheduling_flexibility, settings, engagements }) => {
         const resolveAndUploadMedia = mediaResolver();
 
         try {
@@ -425,6 +431,8 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           date: effectiveDate,
           shortLink: short_link,
           tags: selectedTags,
+          ...(scheduling_flexibility ? {schedulingFlexibility:scheduling_flexibility} : {}),
+          ...(campaign_id ? {campaignId:campaign_id} : {}),
           useDefaultDelay: true,
           posts: [{
             integration: { id: integration_id },
@@ -500,16 +508,17 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
       {
         page: z.number().int().min(1).default(1).optional(),
         limit: z.number().int().min(1).max(50).default(20).optional(),
+        campaign_id: z.string().min(1).max(128).optional(),
         start_date: z.string().optional()
           .describe('ISO-8601 Startdatum. Standard: heute 00:00 UTC.'),
         end_date: z.string().optional()
           .describe('ISO-8601 Enddatum. Standard: heute +60 Tage.'),
       },
-      async ({ page = 1, limit = 20, start_date, end_date }) => {
+      async ({ page = 1, limit = 20, start_date, end_date, campaign_id }) => {
         const now = new Date();
         const sd  = start_date || new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
         const ed  = end_date   || new Date(now.getTime() + 60 * 24 * 60 * 60 * 1000).toISOString();
-        const qs  = new URLSearchParams({ page: String(page), limit: String(limit), startDate: sd, endDate: ed });
+        const qs  = new URLSearchParams({ page: String(page), limit: String(limit), startDate: sd, endDate: ed, ...(campaign_id ? {campaignId:campaign_id} : {}) });
         const r   = await proxy('GET', `/public/v1/posts?${qs}`, {});
         return { content: [{ type: 'text', text: JSON.stringify(r.body, null, 2) }] };
       }

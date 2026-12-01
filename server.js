@@ -8,6 +8,7 @@ const path         = require('path');
 const db           = require('./db');
 const { applyPolicy }    = require('./policy');
 const { trackPostMutation } = require('./post-tracking');
+const { campaignMutation, authorizeCampaignRequest } = require('./campaign-policy');
 const { assertNewPosts, authorizePostMutation, authorizePostDeletion, authorizeMoves } = require('./mutation-policy');
 const adminRoutes        = require('./admin-routes');
 const { deleteMedia } = require('./media-library');
@@ -186,7 +187,9 @@ async function bootstrap() {
           return res.status(result.status).json(result.body);
         }
         try {
-          if (req.method === 'POST' && req.path === '/public/v1/posts/reschedule') {
+          if (campaignMutation(req.method, req.path)) {
+            await authorizeCampaignRequest(db, req.apiKeyId, proxy, req.method, req.path, req.body);
+          } else if (req.method === 'POST' && req.path === '/public/v1/posts/reschedule') {
             await authorizeMoves(proxy, policyFor, req.body?.moves);
           } else {
             const match = req.path.match(/^\/public\/v1\/posts\/([^/]+)(?:\/(settings|engagements|status|release-id))?$/);

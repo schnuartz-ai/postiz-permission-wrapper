@@ -93,6 +93,9 @@ function _initSchema() {
   // Add key_id column to activity_log if it doesn't exist yet (migration)
   try { _db.exec('ALTER TABLE activity_log ADD COLUMN key_id TEXT'); } catch (_) {}
 
+  if (!_db.pragma('table_info(api_keys)').some(c => c.name === 'campaign_manage')) {
+    _db.exec('ALTER TABLE api_keys ADD COLUMN campaign_manage INTEGER NOT NULL DEFAULT 0 CHECK(campaign_manage IN (0,1))');
+  }
   if (!_db.pragma('table_info(api_keys)').some(c => c.name === 'media_delete')) {
     _db.exec('ALTER TABLE api_keys ADD COLUMN media_delete INTEGER NOT NULL DEFAULT 0 CHECK(media_delete IN (0,1))');
   }
@@ -183,20 +186,24 @@ function createApiKey(name) {
   const now      = Date.now();
   getDb().prepare('INSERT INTO api_keys (id, name, key_value, created_at) VALUES (?, ?, ?, ?)')
     .run(id, name, keyValue, now);
-  return { id, name, key_value: keyValue, created_at: now, media_delete: 0 };
+  return { id, name, key_value: keyValue, created_at: now, media_delete: 0, campaign_manage: 0 };
 }
 
 function listApiKeys() {
-  return getDb().prepare('SELECT id, name, key_value, created_at, media_delete FROM api_keys ORDER BY created_at ASC').all();
+  return getDb().prepare('SELECT id, name, key_value, created_at, media_delete, campaign_manage FROM api_keys ORDER BY created_at ASC').all();
 }
 
 function getApiKeyById(id) {
-  return getDb().prepare('SELECT id, name, key_value, created_at, media_delete FROM api_keys WHERE id = ?').get(id) || null;
+  return getDb().prepare('SELECT id, name, key_value, created_at, media_delete, campaign_manage FROM api_keys WHERE id = ?').get(id) || null;
 }
 
 function getApiKeyByValue(value) {
   if (!value) return null;
-  return getDb().prepare('SELECT id, name, key_value, created_at, media_delete FROM api_keys WHERE key_value = ?').get(value) || null;
+  return getDb().prepare('SELECT id, name, key_value, created_at, media_delete, campaign_manage FROM api_keys WHERE key_value = ?').get(value) || null;
+}
+
+function setCampaignManage(id, allowed) {
+  return getDb().prepare('UPDATE api_keys SET campaign_manage = ? WHERE id = ?').run(allowed ? 1 : 0, id).changes === 1;
 }
 
 function setMediaDelete(id, allowed) {
@@ -372,6 +379,7 @@ module.exports = {
   getApiKeyByValue,
   renameApiKey,
   setMediaDelete,
+  setCampaignManage,
   getCachedMedia,
   getCachedMediaByPath,
   cacheMedia,
