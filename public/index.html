@@ -205,6 +205,11 @@
         <p class="text-xs text-gray-500 mt-1">Dateien bereits geplanter Posts bleiben erhalten.</p>
       </div>
 
+      <div class="border-t border-gray-800 py-3 mb-3">
+        <h4 class="text-sm font-medium text-white mb-2">Kampagnenrechte</h4>
+        <label class="flex items-center gap-2 text-sm text-gray-300"><input type="checkbox" id="allowCampaignManage" class="accent-indigo-600"> Agent darf Kampagnen und Events verwalten</label>
+        <p class="text-xs text-gray-500 mt-1">Workspace-weites Metadatenrecht; Post-Aktionen benötigen weiterhin die jeweiligen Kanalrechte.</p>
+      </div>
       <!-- Key value -->
       <p class="text-xs text-gray-400 mb-2">
         Im Header mitsenden:
@@ -797,6 +802,7 @@ function renderKeyDetails() {
   const fullUrl = 'https://postiz.clavastack.com/wrapper/mcp?key=' + key.key_value;
   document.getElementById('keyNameInput').value = key.name;
   document.getElementById('allowMediaDelete').checked = key.media_delete === 1;
+  document.getElementById('allowCampaignManage').checked = key.campaign_manage === 1;
   // Reset reveals when switching keys
   revealedSecrets.clear();
   setSecretField('keyValue',   key.key_value, null);
@@ -834,6 +840,24 @@ document.getElementById('allowMediaDelete').addEventListener('change', async (ev
     box.disabled = false;
     box.checked = currentKey()?.media_delete === 1;
   }
+});
+
+document.getElementById('allowCampaignManage').addEventListener('change', async (event) => {
+  const box = event.target, key = currentKey();
+  if (!key) return;
+  const allow = box.checked;
+  if (allow && !confirm('Darf dieser Agent Kampagnen und Events im gesamten Workspace verwalten?')) { box.checked = false; return; }
+  box.disabled = true;
+  try {
+    const res = await fetch(BASE + '/admin/api/keys/' + encodeURIComponent(key.id) + '/campaign-permissions', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allow_manage: allow })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Fehler');
+    key.campaign_manage = data.campaign_manage;
+    showToast('Kampagnenrechte gespeichert');
+  } catch (error) { showToast('Fehler: ' + error.message, true); }
+  finally { box.disabled = false; box.checked = currentKey()?.campaign_manage === 1; }
 });
 
 document.getElementById('saveKeyName').addEventListener('click', async () => {
