@@ -8,7 +8,7 @@ const path         = require('path');
 const db           = require('./db');
 const { applyPolicy }    = require('./policy');
 const { trackPostMutation } = require('./post-tracking');
-const { assertNewPosts, authorizePostMutation, authorizeMoves } = require('./mutation-policy');
+const { assertNewPosts, authorizePostMutation, authorizePostDeletion, authorizeMoves } = require('./mutation-policy');
 const adminRoutes        = require('./admin-routes');
 const { deleteMedia } = require('./media-library');
 const { mountMcpRoutes } = require('./mcp-server');
@@ -178,6 +178,7 @@ async function bootstrap() {
       // Only explicitly understood writes may use the organization-wide key.
       const proxy = (method, url, body) => proxyToPostiz(method, API_PREFIX + url, body, postizKey);
       const policyFor = id => db.getKeyChannelPolicy(req.apiKeyId, id);
+      let deleteRoute;
       if (!['GET', 'HEAD'].includes(req.method)) {
         const media = req.method === 'DELETE' && req.path.match(/^[/]public[/]v1[/]media[/]([a-zA-Z0-9_-]{1,128})$/);
         if (media) {
@@ -189,7 +190,9 @@ async function bootstrap() {
             await authorizeMoves(proxy, policyFor, req.body?.moves);
           } else {
             const match = req.path.match(/^\/public\/v1\/posts\/([^/]+)(?:\/(settings|engagements|status|release-id))?$/);
-            if (match && ((req.method === 'DELETE' && !match[2]) || (req.method === 'PUT' && match[2]))) {
+            if (match && req.method === 'DELETE' && !match[2]) {
+              deleteRoute = await authorizePostDeletion(proxy, policyFor, decodeURIComponent(match[1]));
+            } else if (match && req.method === 'PUT' && match[2]) {
               await authorizePostMutation(proxy, policyFor, decodeURIComponent(match[1]), {
                 settings: match[2] === 'settings' ? req.body?.settings : undefined,
                 engagements: match[2] === 'engagements' ? req.body : undefined,
@@ -201,7 +204,7 @@ async function bootstrap() {
         } catch (error) { return res.status(403).json({ error: error.message }); }
       }
       const upstream = await trackPostMutation(db, req.apiKeyId, req.method, req.path, req.body,
-        () => proxyToPostiz(req.method, API_PREFIX + req.url, req.body, postizKey));
+        () => proxyToPostiz(req.method, API_PREFIX + (deleteRoute || req.url), deleteRoute ? {} : req.body, postizKey));
       res.status(upstream.status).json(upstream.body);
     } catch (err) {
       console.error('[proxy] ' + req.method + ' ' + req.path + ' error:', err.message);
