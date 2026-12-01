@@ -30,3 +30,15 @@ test('bulk and assignment require auto and cannot send now', async () => {
   await assert.rejects(authorizeCampaignRequest(db(true),'k',proxy,'POST',path,{...body,action:{kind:'send'}}),/Unsupported/);
   await assert.rejects(authorizeCampaignRequest(db(true,'draft'),'k',proxy,'PUT','/public/v1/campaign-memberships',{postIds:['p1'],campaignId:'c1'}),/auto/);
 });
+
+test('evergreen preview and apply require management, selected drafts and all displaced channels', async () => {
+  const mockDb={getApiKeyById:()=>({campaign_manage:1}),getKeyChannelPolicy: id=>id==='denied'?'draft':'auto'};
+  const mockProxy=async (_method,path)=>({status:200,body:{integration:path.endsWith('/displaced')?'denied':'allowed',settings:{},posts:[{id:path.split('/').pop(),state:'DRAFT'}]}});
+  const preview='/public/v1/evergreen/preview', apply='/public/v1/evergreen/apply';
+  await authorizeCampaignRequest(mockDb,'k',mockProxy,'POST',preview,{postIds:['insert']});
+  await assert.rejects(authorizeCampaignRequest(db(false),'k',mockProxy,'POST',preview,{postIds:['insert']}),/permission/);
+  await assert.rejects(authorizeCampaignRequest(mockDb,'k',mockProxy,'POST',apply,{postIds:['insert'],changes:[{id:'insert'},{id:'displaced'}]}),/auto/);
+  await assert.rejects(authorizeCampaignRequest(mockDb,'k',mockProxy,'POST',apply,{postIds:['insert'],changes:[{id:'other'}]}),/omits/);
+  await authorizeCampaignRequest(mockDb,'k',mockProxy,'POST',apply,{postIds:['insert'],changes:[{id:'insert'}]});
+  await assert.rejects(authorizeCampaignRequest(mockDb,'k',mockProxy,'PUT','/public/v1/evergreen/rules/denied',{evergreen:true}),/Auto/);
+});
