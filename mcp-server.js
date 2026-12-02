@@ -10,6 +10,7 @@ const { mediaRoute, deleteMedia, createMediaResolver } = require('./media-librar
 const { listTags, resolveTags } = require('./post-tags');
 const { targetIds } = require('./mutation-policy');
 const { buildSettings, validateMedia, validateSchedule } = require('./post-input');
+const { createGcsCleanupScheduler } = require('./gcs-staging');
 
 /**
  * Formats the Postiz API response into the clean success structure.
@@ -56,6 +57,7 @@ const toolError = (error) => ({ isError: true, content: [{ type: 'text', text: J
 function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db, apiPrefix }) {
 
   app.use('/uploads', require('express').static(UPLOAD_DIR, { maxAge: '7d' }));
+  const gcsCleanup = createGcsCleanupScheduler({ proxyToPostiz, db, apiPrefix });
 
   function createServer(keyId) {
     const server = new McpServer({
@@ -354,6 +356,11 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
         });
         const result = formatScheduleResponse(r.body, effectiveDate, integMap);
         result.effective_type = policyResult.body.type;
+        try {
+          const thumbUrls = postsPayload.map(p => p.settings?.image?.url).filter(Boolean);
+          const createdIds = (result.scheduled_posts || []).map(p => p.post_id).filter(Boolean);
+          gcsCleanup.trackGcsPosts([...allUrls, ...thumbUrls], createdIds, effectiveDate);
+        } catch (e) { console.error('[gcs-track] Fehler:', e.message); }
 
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
       }
@@ -477,6 +484,11 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
             post_id: firstPost.postId || firstPost.id || null,
           },
         };
+        try {
+          const threadUrls = value.flatMap(v => (v.image || []).map(img => img.url)).filter(Boolean);
+          const createdIds = created.map(p => p.postId || p.id).filter(Boolean);
+          gcsCleanup.trackGcsPosts(threadUrls, createdIds, effectiveDate);
+        } catch (e) { console.error('[gcs-track] Fehler:', e.message); }
 
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
       }

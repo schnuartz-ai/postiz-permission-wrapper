@@ -2,6 +2,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const { stageSource, uploadToPostiz, mimeFromPath } = require('./media');
+const { GCS_PREFIX, findGcsKeyPath, uploadFileToGcs } = require('./gcs-staging');
 const pending = new Map();
 
 function mediaId(id) {
@@ -52,7 +53,12 @@ async function resolveLibraryMedia({ db, proxy, apiKey, source }) {
     if (!media) throw new Error('Postiz media not found');
     return media;
   }
-  const byPath = source.startsWith('http://') || source.startsWith('https://') ? db.getCachedMediaByPath(scope, source) : null;
+  const useGcs = !!findGcsKeyPath();
+  if (useGcs && source.startsWith(GCS_PREFIX)) {
+    const mime = mimeFromPath(source.split(/[?#]/)[0]) || 'video/mp4';
+    return { id: crypto.randomUUID(), path: source, url: source, mime };
+  }
+  const byPath = !useGcs && (source.startsWith('http://') || source.startsWith('https://')) ? db.getCachedMediaByPath(scope, source) : null;
   if (byPath) {
     const media = await lookupMedia(proxy, byPath.media_id);
     if (!media) {
@@ -63,6 +69,9 @@ async function resolveLibraryMedia({ db, proxy, apiKey, source }) {
   }
   const staged = await stageSource(source, false);
   try {
+    if (useGcs) {
+      return await uploadFileToGcs(staged.file, staged.mime, staged.hash);
+    }
     const key = scope + ':' + staged.hash;
     if (pending.has(key)) return await pending.get(key);
     const operation = (async () => {
