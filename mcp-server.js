@@ -11,9 +11,161 @@ const crypto                            = require('crypto');
 
 const UPLOAD_DIR    = path.join(__dirname, 'public', 'uploads');
 const PUBLIC_BASE   = 'https://postiz.clavastack.com/wrapper/uploads';
-const ALLOWED_TYPES = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' };
+const GCS_BUCKET    = process.env.GCS_STAGING_BUCKET || 'clavastack-shortform-staging';
+const GCS_PREFIX    = `https://storage.googleapis.com/${GCS_BUCKET}/`;
+const GCS_CLEANUP_DB = path.join(__dirname, 'data', 'gcs-cleanup.json');
+const ALLOWED_TYPES = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+  'video/mp4': '.mp4',
+  'video/quicktime': '.mov',
+};
 // Local paths the wrapper is allowed to read from
 const ALLOWED_DIRS  = ['/home/', '/tmp/', '/mnt/', '/opt/postiz-wrapper/public/'];
+
+// ---------------------------------------------------------------------------
+// Google Cloud Storage Staging & Cleanup helpers (zero external deps)
+// ---------------------------------------------------------------------------
+
+let _gcsTokenCache = { token: null, expiresAt: 0 };
+
+function findGcsKeyPath() {
+  const candidates = [
+    process.env.GCS_SERVICE_ACCOUNT_JSON,
+    path.join(__dirname, 'data', 'gcs-staging-key.json'),
+    path.join(__dirname, 'gcs-staging-key.json'),
+  ].filter(Boolean);
+  return candidates.find(p => {
+    try { return fs.statSync(p).isFile(); } catch { return false; }
+  }) || null;
+}
+
+function base64UrlEncode(input) {
+  return Buffer.from(input).toString('base64')
+    .replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+function httpsRequest(urlStr, { method = 'GET', headers = {}, body = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(urlStr);
+    const req = https.request({
+      hostname: u.hostname,
+      port: u.port || 443,
+      path: u.pathname + u.search,
+      method,
+      headers,
+    }, res => {
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+async function getGcsAccessToken() {
+  const now = Math.floor(Date.now() / 1000);
+  if (_gcsTokenCache.token && _gcsTokenCache.expiresAt > now + 60) {
+    return _gcsTokenCache.token;
+  }
+  const keyPath = findGcsKeyPath();
+  if (!keyPath) throw new Error('GCS Service Account Key nicht gefunden.');
+  const sa = JSON.parse(fs.readFileSync(keyPath, 'utf8'));
+  const tokenUri = sa.token_uri || 'https://oauth2.googleapis.com/token';
+
+  const header = base64UrlEncode(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  const payload = base64UrlEncode(JSON.stringify({
+    iss: sa.client_email,
+    scope: 'https://www.googleapis.com/auth/devstorage.read_write',
+    aud: tokenUri,
+    iat: now,
+    exp: now + 3600,
+  }));
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(`${header}.${payload}`);
+  const sig = signer.sign(sa.private_key, 'base64')
+    .replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+  const assertion = `${header}.${payload}.${sig}`;
+
+  const form = `grant_type=${encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer')}&assertion=${encodeURIComponent(assertion)}`;
+  const res = await httpsRequest(tokenUri, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(form) },
+    body: form,
+  });
+  const parsed = JSON.parse(res.body);
+  if (!parsed.access_token) {
+    throw new Error('GCS OAuth Fehler: ' + res.body.slice(0, 200));
+  }
+  _gcsTokenCache = { token: parsed.access_token, expiresAt: now + (parsed.expires_in || 3600) };
+  return parsed.access_token;
+}
+
+async function uploadToGcs(buf, ext, mimeType, hint) {
+  const token = await getGcsAccessToken();
+  const uid = crypto.randomBytes(8).toString('hex');
+  const base = hint ? path.basename(hint).replace(/[^a-zA-Z0-9._-]/g, '_').replace(/\.[^.]+$/, '') : 'media';
+  const objName = `wrapper/${new Date().toISOString().slice(0, 10)}/${base}_${uid}${ext}`;
+  const url = `https://storage.googleapis.com/upload/storage/v1/b/${encodeURIComponent(GCS_BUCKET)}/o?uploadType=media&name=${encodeURIComponent(objName)}`;
+  const res = await httpsRequest(url, {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${token}`,
+      'Content-Type': mimeType || 'application/octet-stream',
+      'Content-Length': buf.length,
+    },
+    body: buf,
+  });
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(`GCS Upload HTTP ${res.status}: ${res.body.slice(0, 200)}`);
+  }
+  return `${GCS_PREFIX}${objName}`;
+}
+
+async function deleteFromGcs(objectName) {
+  const token = await getGcsAccessToken();
+  const url = `https://storage.googleapis.com/storage/v1/b/${encodeURIComponent(GCS_BUCKET)}/o/${encodeURIComponent(objectName)}`;
+  const res = await httpsRequest(url, {
+    method: 'DELETE',
+    headers: { 'Authorization': `Bearer ${token}` },
+  });
+  if (res.status === 200 || res.status === 204 || res.status === 404) {
+    return true;
+  }
+  throw new Error(`GCS Delete HTTP ${res.status}: ${res.body.slice(0, 200)}`);
+}
+
+function readGcsCleanupList() {
+  try {
+    if (!fs.existsSync(GCS_CLEANUP_DB)) return [];
+    const data = JSON.parse(fs.readFileSync(GCS_CLEANUP_DB, 'utf8'));
+    return Array.isArray(data) ? data : [];
+  } catch { return []; }
+}
+
+function writeGcsCleanupList(items) {
+  fs.mkdirSync(path.dirname(GCS_CLEANUP_DB), { recursive: true });
+  fs.writeFileSync(GCS_CLEANUP_DB, JSON.stringify(items, null, 2));
+}
+
+function trackGcsPosts(urls, postIds, publishDate) {
+  if (!Array.isArray(urls) || !Array.isArray(postIds) || postIds.length === 0) return;
+  const gcsObjects = urls
+    .filter(u => typeof u === 'string' && u.startsWith(GCS_PREFIX))
+    .map(u => decodeURIComponent(u.slice(GCS_PREFIX.length).split('?')[0]));
+  if (gcsObjects.length === 0) return;
+  const items = readGcsCleanupList();
+  const now = new Date().toISOString();
+  const dueAt = publishDate || now;
+  for (const objectName of gcsObjects) {
+    items.push({ objectName, postIds: [...new Set(postIds)], publishDate: dueAt, createdAt: now });
+  }
+  writeGcsCleanupList(items);
+}
 
 // ---------------------------------------------------------------------------
 // Media helpers
@@ -24,7 +176,15 @@ function extFromMime(mime) {
 }
 
 function extFromPath(filePath) {
-  const map = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
+  const map = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.mp4': 'video/mp4',
+    '.mov': 'video/quicktime',
+  };
   const e = path.extname(filePath).toLowerCase();
   return { mime: map[e] || null, ext: ALLOWED_TYPES[map[e]] || null };
 }
@@ -38,76 +198,122 @@ function saveBuffer(buf, ext, hint) {
   return `${PUBLIC_BASE}/${name}`;
 }
 
-async function downloadUrl(srcUrl) {
+const MAX_MEDIA_BYTES = 100 * 1024 * 1024;
+
+function isPrivateOrLocalHost(hostname) {
+  const h = (hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  if (h === '::1' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd')) return true;
+  const ipv4 = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (ipv4) {
+    const [, a, b] = ipv4.map(Number);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+  }
+  return false;
+}
+
+async function downloadUrl(srcUrl, redirectsLeft = 5) {
+  const parsed = new URL(srcUrl);
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error(`Ungültiges URL-Protokoll: ${parsed.protocol}`);
+  }
+  if (isPrivateOrLocalHost(parsed.hostname)) {
+    throw new Error(`Zugriff auf lokale/private Adresse blockiert: ${parsed.hostname}`);
+  }
   return new Promise((resolve, reject) => {
-    const lib = srcUrl.startsWith('https') ? https : http;
-    const req = lib.get(srcUrl, { headers: { 'User-Agent': 'PostizWrapper/1.0' } }, (res) => {
+    const lib = parsed.protocol === 'https:' ? https : http;
+    const req = lib.get(srcUrl, { headers: { 'User-Agent': 'PostizWrapper/1.0' }, timeout: 30000 }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        return downloadUrl(res.headers.location).then(resolve).catch(reject);
+        res.resume();
+        if (redirectsLeft <= 0) return reject(new Error('Zu viele Weiterleitungen'));
+        const nextUrl = new URL(res.headers.location, srcUrl).toString();
+        return downloadUrl(nextUrl, redirectsLeft - 1).then(resolve).catch(reject);
       }
-      if (res.statusCode !== 200) return reject(new Error(`HTTP ${res.statusCode}`));
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error(`HTTP ${res.statusCode}`));
+      }
       const chunks = [];
-      res.on('data', c => chunks.push(c));
+      let total = 0;
+      res.on('data', c => {
+        total += c.length;
+        if (total > MAX_MEDIA_BYTES) {
+          req.destroy(new Error('Remote-Datei zu groß (max. 100 MB)'));
+          return;
+        }
+        chunks.push(c);
+      });
       res.on('end', () => resolve({ buf: Buffer.concat(chunks), ct: (res.headers['content-type'] || '').split(';')[0].trim() }));
       res.on('error', reject);
     });
+    req.on('timeout', () => req.destroy(new Error('Download-Timeout nach 30s')));
     req.on('error', reject);
   });
 }
 
-/**
- * Resolves a single media item to a public wrapper URL.
- * Accepts:
- *   - data:image/...;base64,...   (base64 data URL — recommended for ChatGPT)
- *   - https?://...                (remote URL — downloaded and re-hosted)
- *   - /absolute/path              (local server file — must be in ALLOWED_DIRS)
- *
- * Returns { url: string, size_bytes: number, source: string }
- * Throws on error.
- */
-async function resolveMediaItem(item) {
-  // ── 1. Base64 data URL ────────────────────────────────────────────────────
+function isExternalPassthroughUrl(item) {
+  return item.startsWith(PUBLIC_BASE + '/') ||
+    item.startsWith('https://storage.googleapis.com/') ||
+    item.startsWith('https://drive.google.com/') ||
+    item.startsWith('https://lh3.googleusercontent.com/') ||
+    item.includes('.trycloudflare.com/');
+}
+
+async function loadMediaBuffer(item) {
+  let buf, mimeType, ext, hint, source;
   if (item.startsWith('data:')) {
     const m = item.match(/^data:([^;]+);base64,(.+)$/s);
-    if (!m) throw new Error(`Ungültiges data-URL-Format`);
-    const mime   = m[1];
-    const ext    = extFromMime(mime);
-    if (!ext) throw new Error(`Nicht unterstützter MIME-Typ in data-URL: ${mime}`);
-    const buf = Buffer.from(m[2], 'base64');
-    if (buf.length === 0)              throw new Error('data-URL enthält leere Daten');
-    if (buf.length > 20 * 1024 * 1024) throw new Error('Datei zu groß (max. 20 MB)');
-    const url = saveBuffer(buf, ext, 'upload');
-    return { url, size_bytes: buf.length, source: 'base64' };
+    if (!m) throw new Error('Ungültiges data-URL-Format');
+    mimeType = m[1];
+    ext = extFromMime(mimeType);
+    if (!ext) throw new Error(`Nicht unterstützter MIME-Typ in data-URL: ${mimeType}`);
+    buf = Buffer.from(m[2], 'base64');
+    hint = 'upload';
+    source = 'base64';
+  } else if (/^https?:\/\//.test(item)) {
+    const r = await downloadUrl(item);
+    const urlMatch = item.match(/\.(png|jpe?g|gif|webp|mp4|mov)(\?|$)/i);
+    const urlMimeMap = { png:'image/png', jpg:'image/jpeg', jpeg:'image/jpeg', gif:'image/gif', webp:'image/webp', mp4:'video/mp4', mov:'video/quicktime' };
+    mimeType = extFromMime(r.ct) ? r.ct : (urlMatch ? urlMimeMap[urlMatch[1].toLowerCase()] : null);
+    ext = extFromMime(mimeType);
+    if (!ext) throw new Error(`Nicht unterstützter Typ: ${r.ct || 'unbekannt'}`);
+    buf = r.buf;
+    hint = path.basename(item.split('?')[0]) || 'remote';
+    source = 'url';
+  } else {
+    const normalized = path.resolve(item);
+    if (!ALLOWED_DIRS.some(d => normalized.startsWith(d))) {
+      throw new Error(`Pfad nicht erlaubt: ${normalized}. Erlaubt: ${ALLOWED_DIRS.join(', ')}`);
+    }
+    const info = extFromPath(normalized);
+    if (!info.ext) throw new Error(`Nicht unterstütztes Format: ${path.extname(normalized)}`);
+    try { buf = fs.readFileSync(normalized); }
+    catch (e) { throw new Error(`Datei nicht lesbar: ${e.message}`); }
+    mimeType = info.mime;
+    ext = info.ext;
+    hint = path.basename(normalized);
+    source = normalized;
   }
 
-  // ── 2. Remote URL ─────────────────────────────────────────────────────────
-  if (/^https?:\/\//.test(item)) {
-    const { buf, ct } = await downloadUrl(item);
-    const ext = extFromMime(ct)
-      || (item.match(/\.(png|jpe?g|gif|webp)(\?|$)/i)
-          ? extFromMime({ png:'image/png', jpg:'image/jpeg', jpeg:'image/jpeg', gif:'image/gif', webp:'image/webp' }[item.match(/\.(png|jpe?g|gif|webp)/i)[1].toLowerCase()] )
-          : null);
-    if (!ext) throw new Error(`Nicht unterstützter Typ: ${ct || 'unbekannt'}`);
-    if (buf.length === 0)              throw new Error('Remote-Datei ist leer');
-    if (buf.length > 20 * 1024 * 1024) throw new Error('Remote-Datei zu groß (max. 20 MB)');
-    const url = saveBuffer(buf, ext, path.basename(item.split('?')[0]) || 'remote');
-    return { url, size_bytes: buf.length, source: 'url' };
-  }
+  if (!buf || buf.length === 0) throw new Error('Datei ist leer');
+  if (buf.length > MAX_MEDIA_BYTES) throw new Error('Datei zu groß (max. 100 MB)');
+  return { buf, mimeType, ext, hint, source };
+}
 
-  // ── 3. Local file path ────────────────────────────────────────────────────
-  const normalized = path.resolve(item);
-  if (!ALLOWED_DIRS.some(d => normalized.startsWith(d))) {
-    throw new Error(`Pfad nicht erlaubt: ${normalized}. Erlaubt: ${ALLOWED_DIRS.join(', ')}`);
+/**
+ * Resolves a single media item to a public wrapper or GCS URL.
+ */
+async function resolveMediaItem(item) {
+  if (item.startsWith(PUBLIC_BASE + '/') || item.startsWith(GCS_PREFIX)) {
+    return { url: item, size_bytes: 0, source: 'passthrough' };
   }
-  const { mime, ext } = extFromPath(normalized);
-  if (!ext) throw new Error(`Nicht unterstütztes Format: ${path.extname(normalized)}`);
-  let buf;
-  try { buf = fs.readFileSync(normalized); }
-  catch (e) { throw new Error(`Datei nicht lesbar: ${e.message}`); }
-  if (buf.length === 0)              throw new Error('Datei ist leer');
-  if (buf.length > 20 * 1024 * 1024) throw new Error('Datei zu groß (max. 20 MB)');
-  const url = saveBuffer(buf, ext, path.basename(normalized));
-  return { url, size_bytes: buf.length, source: normalized };
+  const { buf, mimeType, ext, hint, source } = await loadMediaBuffer(item);
+  const useGcs = !!findGcsKeyPath();
+  const url = useGcs ? await uploadToGcs(buf, ext, mimeType, hint) : saveBuffer(buf, ext, hint);
+  return { url, size_bytes: buf.length, source: useGcs ? 'gcs' : source };
 }
 
 /**
@@ -178,39 +384,22 @@ async function uploadToPostiz(buf, filename, mimeType) {
  * Uploads to Postiz so the returned id is valid for post creation.
  */
 async function resolveAndUploadMedia(item) {
-  // Own wrapper uploads: Postiz accepts any non-null UUID as id,
-  // so we skip the round-trip download+upload and reference directly.
-  if (item.startsWith(PUBLIC_BASE + '/')) {
-    const uuid = require('crypto').randomBytes(16).toString('hex')
+  // Own wrapper uploads and external hosted storage (Google Cloud Storage, Google Drive,
+  // Cloudflare tunnels, or any direct HTTPS URL):
+  // Postiz accepts any non-null UUID as id and references the URL directly (0 MB on Postiz).
+  if (isExternalPassthroughUrl(item)) {
+    const uuid = crypto.randomBytes(16).toString('hex')
       .replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, '$1-$2-$3-$4-$5');
     return { id: uuid, url: item };
   }
 
-  let buf, mimeType;
-
-  if (item.startsWith('data:')) {
-    const m = item.match(/^data:([^;]+);base64,(.+)$/s);
-    if (!m) throw new Error('Ungültiges data-URL-Format');
-    mimeType = m[1];
-    if (!extFromMime(mimeType)) throw new Error('Nicht unterstützter MIME-Typ: ' + mimeType);
-    buf = Buffer.from(m[2], 'base64');
-  } else if (/^https?:\/\//.test(item)) {
-    const r = await downloadUrl(item);
-    mimeType = r.ct || 'image/png';
-    buf = r.buf;
-  } else {
-    const normalized = path.resolve(item);
-    if (!ALLOWED_DIRS.some(d => normalized.startsWith(d)))
-      throw new Error('Pfad nicht erlaubt: ' + normalized);
-    const { mime } = extFromPath(normalized);
-    mimeType = mime || 'image/png';
-    buf = fs.readFileSync(normalized);
+  const { buf, mimeType, ext } = await loadMediaBuffer(item);
+  if (findGcsKeyPath()) {
+    const gcsUrl = await uploadToGcs(buf, ext, mimeType, 'post');
+    const uuid = crypto.randomBytes(16).toString('hex')
+      .replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, '$1-$2-$3-$4-$5');
+    return { id: uuid, url: gcsUrl };
   }
-
-  if (!buf || buf.length === 0) throw new Error('Datei ist leer');
-  if (buf.length > 20 * 1024 * 1024) throw new Error('Datei zu groß (max. 20 MB)');
-
-  const ext = extFromMime(mimeType) || '.png';
   const filename = crypto.randomBytes(8).toString('hex') + ext;
   return uploadToPostiz(buf, filename, mimeType);
 }
@@ -330,6 +519,8 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           .describe('"now" = sofort, "schedule" = geplant (date erforderlich), "draft" = Entwurf.'),
         post_type: z.enum(['post', 'story']).default('post')
           .describe('Nur für Instagram: "post" oder "story" (Standard: "post"). Stories unterstützen nur ein Bild.'),
+        title: z.string().optional()
+          .describe('Titel des Posts (wichtig für YouTube: Pflichtfeld, max. 100 Zeichen).'),
         date: z.string().optional()
           .describe('ISO-8601 Datum, z.B. "2026-06-19T16:00:00.000Z". Nur bei type="schedule".'),
         media_paths: z.array(z.string()).optional()
@@ -346,7 +537,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
         tags: z.array(z.string()).default([]).optional()
           .describe('Optionale Tags.'),
       },
-      async ({ integration_ids, content, type = 'now', post_type = 'post', date, media_paths, image_urls, short_link = false, tags = [] }) => {
+      async ({ integration_ids, content, type = 'now', post_type = 'post', title, date, media_paths, image_urls, short_link = false, tags = [] }) => {
 
         // The public integrations endpoint returns the provider as `identifier`.
         // Resolve every requested account before uploading media or creating posts.
@@ -404,9 +595,19 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           tags,
           posts: integration_ids.map(id => {
             const provider = providers.get(id);
-            const settings = provider === 'instagram' || provider === 'instagram-standalone'
-              ? { __type: provider, post_type }
-              : { who_can_reply_post: 'everyone' };
+            let settings;
+            if (provider === 'instagram' || provider === 'instagram-standalone') {
+              settings = { __type: provider, post_type };
+            } else if (provider === 'youtube') {
+              const ytTitle = (title || content.split('\n')[0] || 'Short').trim().slice(0, 100);
+              settings = {
+                __type: 'youtube',
+                title: ytTitle.length >= 2 ? ytTitle : (ytTitle + '..'),
+                type: 'public',
+              };
+            } else {
+              settings = { who_can_reply_post: 'everyone' };
+            }
             return { integration: { id }, value, settings };
           }),
         };
@@ -442,6 +643,11 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
         });
         const result = formatScheduleResponse(r.body, effectiveDate, integMap);
         if (mediaErrors.length > 0) result.media_warnings = mediaErrors;
+        try {
+          const createdIds = (result.scheduled_posts || []).map(p => p.post_id).filter(Boolean);
+          trackGcsPosts(allUrls, createdIds, effectiveDate);
+          scheduleNextGcsCleanup();
+        } catch (e) { console.error('[gcs-track] Fehler:', e.message); }
 
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
       }
@@ -546,6 +752,12 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           },
         };
         if (allMediaErrors.length > 0) result.media_warnings = allMediaErrors;
+        try {
+          const threadUrls = value.flatMap(v => (v.image || []).map(img => img.url)).filter(Boolean);
+          const createdIds = created.map(p => p.postId || p.id).filter(Boolean);
+          trackGcsPosts(threadUrls, createdIds, effectiveDate);
+          scheduleNextGcsCleanup();
+        } catch (e) { console.error('[gcs-track] Fehler:', e.message); }
 
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
       }
@@ -754,6 +966,150 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
       if (!res.headersSent) res.status(500).json({ error: 'Interner MCP-Fehler' });
     }
   });
+
+  let _gcsCleanupTimer = null;
+  let _gcsCleanupRunning = false;
+  const MAX_TIMEOUT_MS = 2147483647; // ~24.8 days (Node.js setTimeout cap)
+
+  function scheduleNextGcsCleanup(delayOverrideMs = null) {
+    if (_gcsCleanupTimer) {
+      clearTimeout(_gcsCleanupTimer);
+      _gcsCleanupTimer = null;
+    }
+    if (!findGcsKeyPath()) return;
+    const pending = readGcsCleanupList();
+    if (pending.length === 0) return;
+
+    let delayMs;
+    if (typeof delayOverrideMs === 'number') {
+      delayMs = Math.max(5000, delayOverrideMs);
+    } else {
+      const nowMs = Date.now();
+      const earliestCheckMs = Math.min(
+        ...pending.map(item => {
+          const pubMs = new Date(item.publishDate || item.createdAt || nowMs).getTime();
+          return (Number.isFinite(pubMs) ? pubMs : nowMs) + 3 * 60 * 1000;
+        })
+      );
+      delayMs = Math.max(5000, earliestCheckMs - nowMs);
+    }
+    const cappedDelay = Math.min(delayMs, MAX_TIMEOUT_MS);
+    _gcsCleanupTimer = setTimeout(() => { runGcsCleanup(); }, cappedDelay);
+    _gcsCleanupTimer.unref();
+  }
+
+  async function runGcsCleanup() {
+    if (_gcsCleanupRunning || !findGcsKeyPath()) return;
+    const pending = readGcsCleanupList();
+    if (pending.length === 0) return;
+    const postizKey = db.getPostizApiKey();
+    if (!postizKey) return;
+
+    const nowMs = Date.now();
+    const dueItems = pending.filter(item => {
+      const pubMs = new Date(item.publishDate || item.createdAt || 0).getTime();
+      return !Number.isFinite(pubMs) || nowMs >= pubMs + 60 * 1000;
+    });
+    if (dueItems.length === 0) {
+      scheduleNextGcsCleanup();
+      return;
+    }
+
+    _gcsCleanupRunning = true;
+    try {
+      const neededIds = new Set(
+        dueItems.flatMap(i => Array.isArray(i.postIds) ? i.postIds : [])
+      );
+      const pubTimes = dueItems
+        .map(i => new Date(i.publishDate || i.createdAt || nowMs).getTime())
+        .filter(Number.isFinite);
+      const minPub = Math.min(...pubTimes, nowMs);
+      const maxPub = Math.max(...pubTimes, nowMs);
+      const startIso = new Date(minPub - 24 * 60 * 60 * 1000).toISOString();
+      const endIso   = new Date(maxPub + 24 * 60 * 60 * 1000).toISOString();
+
+      const postInfo = new Map();
+      const fetchPostsWindow = async (sIso, eIso) => {
+        for (let page = 1; page <= 20; page++) {
+          const qs = new URLSearchParams({ page: String(page), limit: '50', startDate: sIso, endDate: eIso });
+          const r = await proxyToPostiz('GET', `${apiPrefix}/public/v1/posts?${qs}`, {}, postizKey);
+          const posts = r.body?.posts || [];
+          for (const p of posts) {
+            if (p?.id) postInfo.set(p.id, { state: p.state || 'UNKNOWN', publishDate: p.publishDate || null });
+          }
+          if (posts.length < 50 || [...neededIds].every(id => postInfo.has(id))) break;
+        }
+      };
+
+      await fetchPostsWindow(startIso, endIso);
+
+      // If any due post was manually moved outside the narrow window, look it up once across +-120d
+      if ([...neededIds].some(id => !postInfo.has(id))) {
+        const wideStart = new Date(nowMs - 120 * 24 * 60 * 60 * 1000).toISOString();
+        const wideEnd   = new Date(nowMs + 120 * 24 * 60 * 60 * 1000).toISOString();
+        await fetchPostsWindow(wideStart, wideEnd);
+      }
+
+      const deletedObjects = new Set();
+      const updatedDates = new Map();
+      let retryDelayMs = null;
+
+      for (const item of dueItems) {
+        const ageDays = (nowMs - new Date(item.createdAt || 0).getTime()) / (24 * 60 * 60 * 1000);
+        const ids = Array.isArray(item.postIds) ? item.postIds : [];
+        const allPublished = ids.length > 0 &&
+          ids.every(id => postInfo.get(id)?.state === 'PUBLISHED');
+
+        if (allPublished || ageDays > 95) {
+          try {
+            await deleteFromGcs(item.objectName);
+            deletedObjects.add(item.objectName);
+            console.log(`[gcs-cleanup] Gelöscht: ${item.objectName} (published=${allPublished})`);
+          } catch (err) {
+            console.error(`[gcs-cleanup] Löschfehler für ${item.objectName}:`, err.message);
+            retryDelayMs = Math.min(retryDelayMs ?? Infinity, 5 * 60 * 1000);
+          }
+        } else {
+          const pendingInfos = ids
+            .map(id => postInfo.get(id))
+            .filter(info => info && info.state !== 'PUBLISHED');
+          const futureDates = pendingInfos
+            .filter(info => info.publishDate)
+            .map(info => new Date(info.publishDate).getTime())
+            .filter(ms => Number.isFinite(ms) && ms > nowMs);
+
+          if (futureDates.length > 0) {
+            updatedDates.set(item.objectName, new Date(Math.max(...futureDates)).toISOString());
+          } else {
+            // Only retry every 5 min if still QUEUE/UNKNOWN; for DRAFT/ERROR back off to 24h
+            const hasActiveQueue = pendingInfos.some(i => i.state === 'QUEUE' || i.state === 'UNKNOWN');
+            const backoff = hasActiveQueue ? 5 * 60 * 1000 : 24 * 60 * 60 * 1000;
+            retryDelayMs = Math.min(retryDelayMs ?? Infinity, backoff);
+          }
+        }
+      }
+
+      // Merge-on-write so concurrent create_post / create_thread entries are never lost
+      const fresh = readGcsCleanupList();
+      const merged = fresh
+        .filter(item => !deletedObjects.has(item.objectName))
+        .map(item => updatedDates.has(item.objectName)
+          ? { ...item, publishDate: updatedDates.get(item.objectName) }
+          : item);
+      writeGcsCleanupList(merged);
+
+      if (merged.length > 0) {
+        scheduleNextGcsCleanup(retryDelayMs);
+      }
+    } catch (err) {
+      console.error('[gcs-cleanup] Fehler:', err.message);
+      scheduleNextGcsCleanup(5 * 60 * 1000);
+    } finally {
+      _gcsCleanupRunning = false;
+    }
+  }
+
+  scheduleNextGcsCleanup();
 
   console.log('[mcp] Endpoint bereit: /mcp');
 }
