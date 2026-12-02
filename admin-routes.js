@@ -227,12 +227,6 @@ router.patch('/api/keys/:id/media-permissions', requireAdmin, express.json(), (r
   res.json({ ok: true, media_delete: req.body.allow_delete ? 1 : 0 });
 });
 
-router.patch('/api/keys/:id/campaign-permissions', requireAdmin, express.json(), (req, res) => {
-  if (typeof req.body?.allow_manage !== 'boolean') return res.status(400).json({ error: 'allow_manage must be boolean' });
-  if (!db.setCampaignManage(req.params.id, req.body.allow_manage)) return res.status(404).json({ error: 'Key nicht gefunden.' });
-  res.json({ ok: true, campaign_manage: req.body.allow_manage ? 1 : 0 });
-});
-
 // Rotate a key's value
 router.post('/api/keys/:id/rotate', requireAdmin, (req, res) => {
   const { id } = req.params;
