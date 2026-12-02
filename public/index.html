@@ -354,6 +354,34 @@
       <div id="testPostizMsg" class="hidden mt-2 text-xs"></div>
     </div>
 
+    <!-- Global: GCS Staging Key -->
+    <div class="bg-gray-900 border border-gray-800 rounded-xl p-5 mb-4">
+      <div class="flex items-start justify-between mb-1">
+        <h3 class="font-medium text-white">Google Cloud Storage Staging (.json-Key)</h3>
+        <span id="gcsKeyBadge" class="text-xs text-gray-400 bg-gray-800 px-2 py-0.5 rounded">Prüfe…</span>
+      </div>
+      <p class="text-xs text-gray-400 mb-3">
+        Optional: Lade hier den Service-Account-Schlüssel (.json) hoch, damit große Videos in deinen GCS-Bucket
+        (<code id="gcsBucketName" class="text-gray-300">clavastack-shortform-staging</code>) statt auf die Postiz-Platte gehen
+        und nach Veröffentlichung automatisch gelöscht werden. Anleitung: <code class="text-gray-300">MEDIA-DEPLOYMENT.md</code>.
+      </p>
+      <div id="gcsKeyInfo" class="hidden text-xs text-green-400 mb-3"></div>
+      <form id="gcsKeyForm" class="flex flex-wrap items-center gap-2">
+        <input type="file" id="gcsKeyFile" accept=".json,application/json"
+          class="flex-1 min-w-0 text-xs text-gray-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0
+                 file:text-xs file:font-medium file:bg-gray-800 file:text-gray-200 hover:file:bg-gray-700" />
+        <button type="submit"
+          class="bg-indigo-600 hover:bg-indigo-500 text-white text-sm px-4 py-2 rounded-lg transition-colors whitespace-nowrap">
+          .json hochladen
+        </button>
+        <button type="button" id="deleteGcsKeyBtn"
+          class="hidden text-xs text-red-400 hover:text-red-300 border border-red-900/60 px-3 py-2 rounded-lg transition-colors">
+          Entfernen
+        </button>
+      </form>
+      <div id="gcsKeyMsg" class="hidden mt-2 text-xs"></div>
+    </div>
+
     <!-- Global: GitHub updates -->
     <div class="bg-gray-900 border border-gray-800 rounded-xl p-5 mb-4">
       <h3 class="font-medium text-white mb-1">GitHub-Updates</h3>
@@ -1190,6 +1218,92 @@ document.getElementById('postizKeyForm').addEventListener('submit', async (e) =>
     msg.textContent = 'Netzwerkfehler: ' + err.message;
   }
 });
+
+let gcsCsrf = '';
+async function loadGcsKeyStatus() {
+  const badge = document.getElementById('gcsKeyBadge');
+  const info  = document.getElementById('gcsKeyInfo');
+  const delBtn = document.getElementById('deleteGcsKeyBtn');
+  const bucketEl = document.getElementById('gcsBucketName');
+  try {
+    const res = await fetch(`${BASE}/admin/api/gcs-key`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    gcsCsrf = data.csrf || '';
+    if (data.bucket) bucketEl.textContent = data.bucket;
+    if (data.configured) {
+      badge.className = 'text-xs text-green-300 bg-green-900/40 px-2 py-0.5 rounded';
+      badge.textContent = 'Aktiv';
+      info.classList.remove('hidden');
+      info.textContent = `Dienstkonto: ${data.clientEmail || 'konfiguriert'}`;
+      delBtn.classList.remove('hidden');
+    } else {
+      badge.className = 'text-xs text-gray-400 bg-gray-800 px-2 py-0.5 rounded';
+      badge.textContent = 'Nicht konfiguriert';
+      info.classList.add('hidden');
+      delBtn.classList.add('hidden');
+    }
+  } catch { /* ignore */ }
+}
+
+document.getElementById('gcsKeyForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const fileInput = document.getElementById('gcsKeyFile');
+  const msg = document.getElementById('gcsKeyMsg');
+  const file = fileInput.files && fileInput.files[0];
+  if (!file) {
+    msg.classList.remove('hidden');
+    msg.className = 'mt-2 text-xs text-red-400';
+    msg.textContent = 'Bitte zuerst eine .json-Schlüsseldatei auswählen.';
+    return;
+  }
+  try {
+    const jsonContent = await file.text();
+    if (!gcsCsrf) await loadGcsKeyStatus();
+    const res = await fetch(`${BASE}/admin/api/gcs-key`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Update-CSRF': gcsCsrf },
+      body: JSON.stringify({ jsonContent }),
+    });
+    const data = await res.json();
+    msg.classList.remove('hidden');
+    if (res.ok) {
+      msg.className = 'mt-2 text-xs text-green-400';
+      msg.textContent = `GCS-Schlüssel gespeichert (${data.clientEmail}).`;
+      fileInput.value = '';
+      showToast('GCS-Schlüssel gespeichert');
+      loadGcsKeyStatus();
+    } else {
+      msg.className = 'mt-2 text-xs text-red-400';
+      msg.textContent = data.error || 'Fehler beim Hochladen';
+    }
+  } catch (err) {
+    msg.classList.remove('hidden');
+    msg.className = 'mt-2 text-xs text-red-400';
+    msg.textContent = 'Fehler: ' + err.message;
+  }
+});
+
+document.getElementById('deleteGcsKeyBtn').addEventListener('click', async () => {
+  const msg = document.getElementById('gcsKeyMsg');
+  if (!gcsCsrf) await loadGcsKeyStatus();
+  const res = await fetch(`${BASE}/admin/api/gcs-key`, {
+    method: 'DELETE',
+    headers: { 'X-Update-CSRF': gcsCsrf },
+  });
+  msg.classList.remove('hidden');
+  if (res.ok) {
+    msg.className = 'mt-2 text-xs text-gray-300';
+    msg.textContent = 'GCS-Schlüssel entfernt.';
+    showToast('GCS-Schlüssel entfernt');
+    loadGcsKeyStatus();
+  } else {
+    msg.className = 'mt-2 text-xs text-red-400';
+    msg.textContent = 'Fehler beim Entfernen.';
+  }
+});
+
+loadGcsKeyStatus();
 
 document.getElementById('testPostizKey').addEventListener('click', async () => {
   const btn = document.getElementById('testPostizKey');

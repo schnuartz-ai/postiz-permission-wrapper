@@ -1,10 +1,12 @@
 'use strict';
 const express  = require('express');
 const bcrypt   = require('bcrypt');
+const fs       = require('fs');
 const http     = require('http');
 const path     = require('path');
 const db       = require('./db');
 const { validatePeriod, aggregate } = require('./analytics');
+const { GCS_BUCKET, findGcsKeyPath } = require('./gcs-staging');
 
 const updates  = require('./admin-updates');
 
@@ -74,6 +76,63 @@ router.post('/api/updates/:target', requireAdmin, async (req, res) => {
   } catch (error) {
     res.status(error.status || 503).json({ error: error.message });
   }
+});
+
+// ── API: GCS Staging Key upload / status / delete ─────────────────────────────
+router.get('/api/gcs-key', requireAdmin, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const csrf = updates.csrfToken(req.session);
+  const keyPath = findGcsKeyPath();
+  let configured = false;
+  let clientEmail = null;
+  if (keyPath) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(keyPath, 'utf8'));
+      configured = Boolean(parsed?.client_email && parsed?.private_key);
+      clientEmail = parsed?.client_email || null;
+    } catch { /* ignore unreadable key */ }
+  }
+  req.session.save(error => {
+    if (error) return res.status(503).json({ error: 'Session could not be saved' });
+    res.json({ configured, clientEmail, bucket: GCS_BUCKET, csrf });
+  });
+});
+
+router.post('/api/gcs-key', requireAdmin, express.json({ limit: '128kb' }), (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!updates.verifyCsrf(req.session, req.get('X-Update-CSRF'))) {
+    return res.status(403).json({ error: 'Ungültige Sicherheitsprüfung. Einstellungen neu laden.' });
+  }
+  const raw = req.body?.jsonContent;
+  let parsed;
+  try {
+    parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  } catch {
+    return res.status(400).json({ error: 'Ungültiges JSON-Format.' });
+  }
+  if (!parsed || parsed.type !== 'service_account' ||
+      typeof parsed.client_email !== 'string' || !parsed.client_email.includes('@') ||
+      typeof parsed.private_key !== 'string' || !parsed.private_key.includes('BEGIN PRIVATE KEY')) {
+    return res.status(400).json({ error: 'Keine gültige Google Service-Account-JSON-Datei (type=service_account, client_email, private_key erforderlich).' });
+  }
+  const targetPath = path.join(__dirname, 'data', 'gcs-staging-key.json');
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  fs.writeFileSync(targetPath, JSON.stringify(parsed, null, 2), { mode: 0o600 });
+  try { fs.chmodSync(targetPath, 0o600); } catch { /* Windows fallback */ }
+  console.info('[admin] GCS staging key uploaded for:', parsed.client_email);
+  res.json({ ok: true, configured: true, clientEmail: parsed.client_email, bucket: GCS_BUCKET });
+});
+
+router.delete('/api/gcs-key', requireAdmin, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!updates.verifyCsrf(req.session, req.get('X-Update-CSRF'))) {
+    return res.status(403).json({ error: 'Ungültige Sicherheitsprüfung. Einstellungen neu laden.' });
+  }
+  const targetPath = path.join(__dirname, 'data', 'gcs-staging-key.json');
+  try { if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath); } catch (e) {
+    return res.status(500).json({ error: 'Schlüssel konnte nicht gelöscht werden: ' + e.message });
+  }
+  res.json({ ok: true, configured: false });
 });
 
 // ── API: Change password ──────────────────────────────────────────────────────
