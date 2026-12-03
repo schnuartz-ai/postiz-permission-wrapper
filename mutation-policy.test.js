@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { targetIds, assertNewPosts, authorizePostMutation, authorizePostDeletion, authorizeMoves } = require('./mutation-policy');
+const { targetIds, postChannelIds, assertNewPosts, authorizePostMutation, authorizePostDeletion, authorizeMoves } = require('./mutation-policy');
 
 const details = {
   integration: 'root-channel',
@@ -12,6 +12,17 @@ const proxy = async () => ({ status: 200, body: details });
 test('extracts structured and persisted engagement accounts', () => {
   assert.deepEqual(targetIds(details.settings, { repost: { mode: 'quote', targets: [{ id: 'quoter', text: 'quote' }] } }), ['commenter', 'quoter']);
   assert.throws(() => targetIds({ 'plug--x-add-comment--commentIntegrations': 'invalid' }));
+});
+test('mixed native and quoted targets are deduplicated but never skipped by permissions', async () => {
+  const engagements = { repost: { mode: 'quote', targets: [{ id: 'plain', text: '' }, { id: 'quote', text: 'message' }] } };
+  const saved = { 'plug--x-repost-post-users--quoteIntegrations': [{ id: 'plain', quoteText: '', mode: 'repost' }] };
+  assert.deepEqual(postChannelIds([
+    { integration: { id: 'root-channel' }, settings: saved, engagements },
+    { integration: { id: 'quote' }, engagements },
+  ]), ['root-channel', 'plain', 'quote']);
+  await assert.rejects(authorizePostMutation(proxy, id => id === 'plain' ? 'blocked' : 'auto', 'post', { engagements }));
+  await assert.rejects(authorizePostMutation(proxy, id => id === 'plain' ? 'draft' : 'auto', 'post', { settings: saved }));
+  assert.equal(await authorizePostMutation(proxy, () => 'auto', 'post', { engagements }), details);
 });
 test('existing mutations require auto for all current and new accounts', async () => {
   await assert.rejects(authorizePostMutation(proxy, id => id === 'commenter' ? 'blocked' : 'auto', 'post'));

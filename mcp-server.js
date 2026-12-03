@@ -7,7 +7,7 @@ const { z }                             = require('zod');
 const { UPLOAD_DIR } = require('./media');
 const { mediaRoute, deleteMedia, createMediaResolver } = require('./media-library');
 const { listTags, resolveTags } = require('./post-tags');
-const { targetIds } = require('./mutation-policy');
+const { postChannelIds } = require('./mutation-policy');
 const { buildSettings, validateMedia, validateSchedule } = require('./post-input');
 const { createGcsCleanupScheduler } = require('./gcs-staging');
 
@@ -35,17 +35,7 @@ function formatScheduleResponse(postizBody, scheduledAt, integrationMap) {
 // ---------------------------------------------------------------------------
 
 const { authorizePostMutation, authorizePostDeletion, authorizeMoves } = require('./mutation-policy');
-const delayMinutes = z.number().int().refine(n => (n >= 0 && Number.isSafeInteger(n * 60000)) || n === -30 || n === -60);
-const target = z.object({ id: z.string().min(1) }).strict();
-const textTarget = target.extend({ text: z.string().trim().min(1) });
-const engagementsSchema = z.object({
-  repost: z.discriminatedUnion('mode', [
-    z.object({ mode: z.literal('off') }).strict(),
-    z.object({ mode: z.literal('repost'), targets: z.array(target).min(1).max(100), delayMinutes: delayMinutes.optional() }).strict(),
-    z.object({ mode: z.literal('quote'), targets: z.array(textTarget).min(1).max(100), delayMinutes: delayMinutes.optional() }).strict(),
-  ]).optional(),
-  comments: z.object({ targets: z.array(textTarget).max(100), delayMinutes: delayMinutes.optional() }).strict().optional(),
-}).strict();
+const { delayMinutes, engagementsSchema, mixedRepostHelp } = require('./engagement-schema');
 const providerSettings = z.record(z.string(), z.unknown());
 const toolResult = (response) => ({
   ...(response.status >= 200 && response.status < 300 ? {} : { isError: true }),
@@ -67,6 +57,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
         'Vor create_post get_integration_schema aufrufen; Provider-Einstellungen über channel_settings übergeben. YouTube benötigt title, type (public/private/unlisted) und genau ein MP4-Video.',
         'Medien: öffentliche HTTPS-URLs, freigegebene lokale Serverpfade und kleine base64-Data-URLs. Große Videos per URL oder Multipart-Upload bereitstellen.',
         'Für X/Twitter-Threads: create_thread verwenden. Für alle anderen Plattformen: create_post.',
+        mixedRepostHelp,
       ].join(' '),
     });
 
@@ -103,10 +94,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
       return createMediaResolver({ db, proxy: mediaProxy, apiKey });
     };
     const preflight = posts => {
-      for (const post of posts) {
-        const ids = [post.integration.id, ...targetIds(post.settings, post.engagements)];
-        if (ids.some(id => policyFor(id) === 'blocked')) throw new Error('Post durch Policy blockiert');
-      }
+      if (postChannelIds(posts).some(id => policyFor(id) === 'blocked')) throw new Error('Post durch Policy blockiert');
     };
     const authorize = (id, patch) => authorizePostMutation(proxy, policyFor, id, patch);
     async function requireEngagementApi() {
@@ -227,7 +215,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
           .describe('Konto-IDs aus list_integrations. Pro ID wird ein Post erstellt.'),
         content: z.string()
           .describe('Posttext.'),
-        channel_settings: z.array(z.object({ integration_id: z.string(), settings: providerSettings.optional(), thumbnail_source: z.string().optional(), engagements: engagementsSchema.optional() }).strict()).optional().describe('Pro ausgewähltem Kanal: Provider-Settings (YouTube title, type, tags, selfDeclaredMadeForKids), optional thumbnail_source als Bild-URL/Serverpfad und X/Nostr-Engagements. target.id ist die Postiz-Kanal-ID. Delay in Minuten, -30/-60 für Random; weglassen für Workspace-Default.'),
+        channel_settings: z.array(z.object({ integration_id: z.string(), settings: providerSettings.optional(), thumbnail_source: z.string().optional(), engagements: engagementsSchema.optional().describe(mixedRepostHelp) }).strict()).optional().describe('Pro ausgewähltem Kanal: Provider-Settings (YouTube title, type, tags, selfDeclaredMadeForKids), optional thumbnail_source als Bild-URL/Serverpfad und X/Nostr-Engagements. target.id ist die Postiz-Kanal-ID. Delay in Minuten, -30/-60 für Random; weglassen für Workspace-Default.'),
         type: z.enum(['now', 'schedule', 'draft']).default('now')
           .describe('"now" = sofort, "schedule" = geplant (date erforderlich), "draft" = Entwurf.'),
         post_type: z.enum(['post', 'story']).default('post')
@@ -250,15 +238,13 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
       },
       async ({ integration_ids, content, type = 'now', post_type = 'post', date, media_paths, image_urls, short_link = false, tags = [], channel_settings = [] }) => {
         const resolveAndUploadMedia = mediaResolver();
-        if (new Set(integration_ids).size !== integration_ids.length ||
+        const requestedIds = new Set(integration_ids);
+        if (requestedIds.size !== integration_ids.length ||
             new Set(channel_settings.map(entry => entry.integration_id)).size !== channel_settings.length ||
-            channel_settings.some(entry => !integration_ids.includes(entry.integration_id))) {
+            channel_settings.some(entry => !requestedIds.has(entry.integration_id))) {
           return toolError(new Error('Each channel_settings entry must identify a distinct requested channel'));
         }
         const byChannel = new Map(channel_settings.map(entry => [entry.integration_id, entry]));
-        if (channel_settings.some(entry => entry.engagements !== undefined)) {
-          try { await requireEngagementApi(); } catch (error) { return toolError(error); }
-        }
 
         // The public integrations endpoint returns the provider as `identifier`.
         // Resolve every requested account before uploading media or creating posts.
@@ -303,6 +289,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
             return { integration: { id }, settings, ...(entry?.engagements === undefined ? {} : { engagements: entry.engagements }) };
           });
           preflight(posts);
+          if (posts.some(post => post.engagements !== undefined)) await requireEngagementApi();
           const selectedTags = await resolveTags(proxy, tags);
           resolvedMedia = [];
           for (const source of allSources) resolvedMedia.push(await resolveAndUploadMedia(source));
@@ -374,7 +361,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
         integration_id: z.string()
           .describe('Kanal-ID aus list_integrations.'),
         settings: providerSettings.optional().describe('Provider-Settings aus get_integration_schema.'),
-        engagements: engagementsSchema.optional().describe('X/Nostr Reposts, Quotes und Kommentare anderer Accounts; Delay in Minuten, -30/-60 für Random.'),
+        engagements: engagementsSchema.optional().describe('X/Nostr Reposts, Quotes und Kommentare anderer Accounts; Delay in Minuten, -30/-60 für Random. ' + mixedRepostHelp),
         type: z.enum(['now', 'schedule', 'draft']).default('now')
           .describe('"now" = sofort, "schedule" = geplant, "draft" = Entwurf.'),
         date: z.string().optional()
@@ -547,7 +534,7 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
       });
 
     server.tool('update_engagements', 'Ändert Reposts, Quoted Reposts und Kommentare anderer Accounts eines noch nicht veröffentlichten Posts. Fehlende Bereiche bleiben erhalten; mode off bzw. leere Kommentarziele deaktivieren. Auto-Policy für alle beteiligten Kanäle erforderlich.',
-      { post_id: z.string(), engagements: engagementsSchema },
+      { post_id: z.string(), engagements: engagementsSchema.describe(mixedRepostHelp) },
       async ({ post_id, engagements }) => {
         try {
           await authorize(post_id, { engagements });
