@@ -1,19 +1,12 @@
 'use strict';
 const { getKeyChannelPolicy, logActivity } = require('./db');
-const { targetIds } = require('./mutation-policy');
+const { postChannelIds } = require('./mutation-policy');
 
 /**
  * Extracts channel/integration IDs from the Postiz POST /posts body.
  */
 function extractChannelIds(body) {
-  const ids = new Set();
-
-  if (Array.isArray(body.posts)) {
-    for (const post of body.posts) {
-      if (post?.integration?.id) ids.add(String(post.integration.id));
-      for (const id of targetIds(post?.settings, post?.engagements)) ids.add(id);
-    }
-  }
+  const ids = new Set(Array.isArray(body.posts) ? postChannelIds(body.posts) : []);
 
   if (body.integrationId)               ids.add(String(body.integrationId));
   if (Array.isArray(body.integrationIds)) body.integrationIds.forEach(id => ids.add(String(id)));
