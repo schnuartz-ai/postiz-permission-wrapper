@@ -25,6 +25,16 @@ function targetIds(settings, engagements) {
   return [...ids];
 }
 
+// The same deduplicated account set drives early MCP preflight and final REST policy.
+function postChannelIds(posts) {
+  const ids = new Set();
+  for (const post of posts) {
+    if (post?.integration?.id) ids.add(String(post.integration.id));
+    for (const id of targetIds(post?.settings, post?.engagements)) ids.add(id);
+  }
+  return [...ids];
+}
+
 function assertNewPosts(body) {
   if (!body || !['now', 'schedule', 'draft'].includes(body.type) || body.republish ||
       !Array.isArray(body.posts) || !body.posts.length ||
@@ -84,4 +94,4 @@ async function authorizeMoves(proxy, policyFor, moves) {
   for (const move of moves) await authorizePostMutation(proxy, policyFor, move.id);
 }
 
-module.exports = { targetIds, assertNewPosts, authorizePostMutation, authorizePostDeletion, authorizeMoves };
+module.exports = { targetIds, postChannelIds, assertNewPosts, authorizePostMutation, authorizePostDeletion, authorizeMoves };
