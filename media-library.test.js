@@ -52,6 +52,28 @@ test('one tool invocation resolves repeated media only once, next invocation ver
   assert.equal(reads, 2);
 });
 
+test('GCS upload result survives separate invocations and resolves without another upload', async () => {
+  const rows = new Map();
+  const db = {
+    cacheMedia(scope, hash, media) { rows.set(scope + ':' + media.id, { media_id: media.id, media_path: media.path, hash }); },
+    getCachedMediaById(scope, id) { return rows.get(scope + ':' + id); },
+  };
+  const url = 'https://storage.googleapis.com/clavastack-shortform-staging/test/video.mp4';
+  let checks = 0;
+  const verifyGcs = async value => { assert.equal(value, url); checks++; };
+  const proxy = async () => { throw new Error('Postiz lookup must not be used for GCS media'); };
+  const options = { db, proxy, apiKey: 'key', gcsEnabled: true, verifyGcs };
+  const first = await createMediaResolver(options)(url);
+  assert.match(first.id, /^gcs_[a-f0-9]{64}$/);
+  const second = await createMediaResolver(options)('postiz:' + first.id);
+  assert.deepEqual(second, first);
+  assert.deepEqual(await createMediaResolver(options)(url), first);
+  assert.equal(checks, 3);
+  await assert.rejects(createMediaResolver({ ...options, apiKey: 'different' })('postiz:' + first.id), /not found/);
+  await assert.rejects(createMediaResolver({ ...options, verifyGcs: async () => { throw new Error('unavailable'); } })('postiz:' + first.id), /unavailable/);
+  await assert.rejects(createMediaResolver(options)(url + '?x=1'), /Invalid GCS/);
+});
+
 test('failed or ambiguous upstream deletion is not reported as success', async () => {
   const audit = [];
   const db = { getApiKeyById: () => ({ media_delete: 1 }), logActivity: x => audit.push(x) };

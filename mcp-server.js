@@ -5,7 +5,7 @@ const { McpServer }                     = require('@modelcontextprotocol/sdk/ser
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 const { z }                             = require('zod');
 const { UPLOAD_DIR } = require('./media');
-const { mediaRoute, deleteMedia, createMediaResolver } = require('./media-library');
+const { mediaRoute, deleteMedia, lookupGcsMedia, createMediaResolver } = require('./media-library');
 const { listTags, resolveTags } = require('./post-tags');
 const { postChannelIds } = require('./mutation-policy');
 const { buildSettings, validateMedia, validateSchedule } = require('./post-input');
@@ -134,6 +134,14 @@ function mountMcpRoutes(app, { requireWrapperKey, proxyToPostiz, applyPolicy, db
       { media_id: z.string() },
       async ({ media_id }) => {
         try {
+          if (media_id.startsWith('gcs_')) {
+            const media = await lookupGcsMedia(db, db.getPostizApiKey(), media_id);
+            if (!media) return toolResult({ status: 404, body: { error: 'Media not found' } });
+            return { content: [
+              { type: 'text', text: JSON.stringify({ id: media.id, path: media.path, status: 'ready' }, null, 2) },
+              { type: 'resource_link', uri: media.url, name: media.id },
+            ] };
+          }
           const response = await proxy('GET', mediaRoute(media_id), {});
           const result = toolResult(response);
           const uri = response.body?.path;

@@ -47,6 +47,8 @@ Staging computes size, MIME signature and SHA-256 in one streaming pass; public 
 
 When a Google Cloud Service Account JSON key is present on the wrapper host, `media-library.js` streams validated media to a Google Cloud Storage (GCS) staging bucket instead of uploading it to Postiz's local storage, and `gcs-staging.js` deletes each staged object once all associated Postiz posts reach `PUBLISHED` (respecting manual reschedules in the Postiz UI).
 
+GCS staging returns a stable, wrapper-managed `postiz:gcs_...` reference. The wrapper stores its mapping in the existing scoped media cache, verifies the GCS object is still reachable before reuse, and supports `get_media` for that reference. It is not a native Postiz media-library record and will not appear in Postiz's `list_media`. Existing GCS URLs can be registered through `upload_media` without re-uploading their bytes. Old random GCS IDs returned before this fix were not persisted and cannot be resolved; register the original URL again to obtain the stable reference. Avoid logging or sharing the URL before the intended release: GCS staging URLs are public.
+
 If no key is configured, the wrapper falls back to standard Postiz media library uploads.
 
 ### Where to get the `.json` key file (or recreate it if lost)

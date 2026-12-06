@@ -209,6 +209,9 @@ function getCachedMedia(scope, hash) {
 function getCachedMediaByPath(scope, mediaPath) {
   return getDb().prepare('SELECT media_id FROM media_upload_cache WHERE scope = ? AND media_path = ? LIMIT 1').get(scope, mediaPath);
 }
+function getCachedMediaById(scope, id) {
+  return getDb().prepare('SELECT media_id, media_path, hash FROM media_upload_cache WHERE scope = ? AND media_id = ? LIMIT 1').get(scope, id);
+}
 function cacheMedia(scope, hash, media) {
   getDb().prepare('INSERT OR REPLACE INTO media_upload_cache(scope, hash, media_id, media_path) VALUES (?, ?, ?, ?)').run(scope, hash, media.id, media.path);
 }
@@ -374,6 +377,7 @@ module.exports = {
   setMediaDelete,
   getCachedMedia,
   getCachedMediaByPath,
+  getCachedMediaById,
   cacheMedia,
   forgetCachedMedia,
   rotateApiKey,
